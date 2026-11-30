@@ -112,6 +112,11 @@ function render_pager(array $pg, array $params = [], string $paramName = 'pg'): 
   <?php
 }
 function e($s): string { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
+/** Mensterilkan sel spreadsheet (CSV/Excel) dari Formula Injection dan karakter kontrol. */
+function safe_cell($s): string {
+  $v = preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string)$s) ?? '';
+  return preg_match('/^\s*[=+\-@]/u', $v) ? ("'" . $v) : $v;
+}
 function now(): string { return date('Y-m-d H:i:s'); }
 function dt(?string $s): string { return $s ? substr($s, 0, 16) : '-'; }
 function setting(string $k, string $d = ''): string { $r = q1('SELECT v FROM pengaturan WHERE k=?', [$k]); return $r ? $r['v'] : $d; }
