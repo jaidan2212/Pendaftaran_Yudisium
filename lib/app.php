@@ -191,6 +191,35 @@ function redirect(string $to): never { header('Location: ' . $to); exit; }
 function csrf(): string { return $_SESSION['t'] ??= bin2hex(random_bytes(16)); }
 function field(): string { return '<input type="hidden" name="_t" value="' . csrf() . '">'; }
 function flash(string $type, string $msg): void { $_SESSION['f'][] = [$type, $msg]; }
+
+/** Proses login portal ('mahasiswa'|'petugas') dengan rate limit IP+username dan pembersihan catatan kedaluwarsa. */
+function attempt_login(string $portal, string $username, string $password): array {
+  $un = trim($username);
+  $ip = $_SERVER['REMOTE_ADDR'] ?? '-';
+  $cutoff = date('Y-m-d H:i:s', time() - 600);
+  ex('DELETE FROM gagal_login WHERE at<?', [$cutoff]);
+
+  $userKey = 'u:' . substr(hash('sha256', $portal . '|' . $ip . '|' . strtolower($un)), 0, 40);
+  $ipKey = 'ip:' . substr(hash('sha256', $portal . '|' . $ip), 0, 40);
+  $userFails = (int)q1('SELECT COUNT(*) c FROM gagal_login WHERE ip=? AND at>=?', [$userKey, $cutoff])['c'];
+  $ipFails = (int)q1('SELECT COUNT(*) c FROM gagal_login WHERE ip=? AND at>=?', [$ipKey, $cutoff])['c'];
+  if ($userFails >= 5 || $ipFails >= 25) {
+    return [null, 'Terlalu banyak percobaan gagal. Coba lagi dalam 10 menit.'];
+  }
+
+  $roleCond = $portal === 'mahasiswa' ? "role='mahasiswa'" : "role!='mahasiswa'";
+  $u = $un !== '' ? q1("SELECT * FROM users WHERE username=? AND $roleCond AND aktif=1", [$un]) : null;
+  if ($u && password_verify($password, $u['pw'])) {
+    session_regenerate_id(true);
+    $_SESSION = ['uid' => (int)$u['id']];
+    ex('DELETE FROM gagal_login WHERE ip=?', [$userKey]);
+    return [$u, null];
+  }
+
+  $ts = now();
+  ex('INSERT INTO gagal_login(ip,at) VALUES(?,?),(?,?)', [$userKey, $ts, $ipKey, $ts]);
+  return [null, $portal === 'mahasiswa' ? 'NIM atau kata sandi salah.' : 'Username petugas/admin atau kata sandi salah.'];
+}
 function me(): ?array {
   static $u = false;
   if ($u === false) $u = isset($_SESSION['uid']) ? q1('SELECT u.*,m.nim,m.prodi,m.email,m.hp FROM users u LEFT JOIN mahasiswa m ON m.user_id=u.id WHERE u.id=? AND u.aktif=1', [$_SESSION['uid']]) : null;

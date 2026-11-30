@@ -32,18 +32,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     redirect(BASE . '/index.php?mode=daftar');
   } else {
-    $ip = $_SERVER['REMOTE_ADDR'] ?? '-';
-    if ((int)q1('SELECT COUNT(*) c FROM gagal_login WHERE ip=? AND at>?', [$ip, date('Y-m-d H:i:s', time() - 600)])['c'] >= 5) {
-      flash('bad', 'Terlalu banyak percobaan gagal. Coba lagi dalam 10 menit.');
-    } else {
-      $u = q1("SELECT * FROM users WHERE username=? AND role='mahasiswa' AND aktif=1", [trim($_POST['username'] ?? '')]);
-      if ($u && password_verify($_POST['password'] ?? '', $u['pw'])) {
-        session_regenerate_id(true); $_SESSION = ['uid' => (int)$u['id']];
-        ex('DELETE FROM gagal_login WHERE ip=?', [$ip]); redirect(home_of($u['role']));
-      }
-      ex('INSERT INTO gagal_login(ip,at) VALUES(?,?)', [$ip, now()]);
-      flash('bad', 'NIM atau kata sandi salah.');
-    }
+    [$u, $err] = attempt_login('mahasiswa', (string)($_POST['username'] ?? ''), (string)($_POST['password'] ?? ''));
+    if ($u) redirect(home_of($u['role']));
+    flash('bad', $err);
     redirect(BASE . '/index.php');
   }
 }
