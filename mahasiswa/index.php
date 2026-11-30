@@ -48,10 +48,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       audit($u['nama'], 'Mengirim pendaftaran yudisium'); flash('ok', 'Pendaftaran terkirim.');
       redirect($self . '?page=status');
     }
-  } elseif ($act === 'periksa_ulang' && isset(UNITS[$_POST['unit'] ?? ''])) {
-    ex("UPDATE persetujuan SET status='pending' WHERE pendaftaran_id=? AND unit=? AND status='held'", [$p['id'], $_POST['unit']]);
-    audit($u['nama'], 'Meminta ' . UNITS[$_POST['unit']] . ' memeriksa ulang');
-    flash('ok', 'Permintaan periksa ulang dikirim ke ' . UNITS[$_POST['unit']] . '.');
+  } elseif ($act === 'periksa_ulang' && $lock && !$p['verified_at'] && isset(UNITS[$_POST['unit'] ?? ''])) {
+    $unitKey = $_POST['unit'];
+    if (ex("UPDATE persetujuan SET status='pending',at=? WHERE pendaftaran_id=? AND unit=? AND status='held'", [now(), $p['id'], $unitKey]) > 0) {
+      notify((int)$u['id'], 'Permintaan periksa ulang dikirim ke ' . UNITS[$unitKey] . '.');
+      audit($u['nama'], 'Meminta ' . UNITS[$unitKey] . ' memeriksa ulang');
+      flash('ok', 'Permintaan periksa ulang dikirim ke ' . UNITS[$unitKey] . '.');
+    } else {
+      flash('wt', 'Pengajuan pada ' . UNITS[$unitKey] . ' tidak dalam status tertahan.');
+    }
   }
   redirect($self . $back);
 }
@@ -253,6 +258,7 @@ head($titles[$page], ['nav' => $nav]); ?>
                 <?php if (!$lock): ?><span class="b none">Belum diajukan</span>
                 <?php elseif ($a['status'] === 'ok'): ?><span class="b ok">Disetujui</span>
                 <?php elseif ($a['status'] === 'held'): ?><span class="b held">Belum disetujui</span>
+                <?php elseif (!empty($a['at'])): ?><span class="b wait">Menunggu periksa ulang</span><div class="cell-sub tnum">Diajukan <?= dt($a['at']) ?></div>
                 <?php else: ?><span class="b wait">Diperiksa</span><?php endif ?>
               </td>
             </tr>
@@ -276,7 +282,8 @@ head($titles[$page], ['nav' => $nav]); ?>
         if ($a['status'] === 'held') {
           $issues[] = ['text' => $sr['judul'] . ': ' . ($a['catatan'] ?: 'Selesaikan administrasi pada ' . $sr['unitNama']) . ', lalu ajukan kembali persetujuan.', 'unit' => $sr['unit']];
         } elseif ($a['status'] !== 'ok') {
-          $issues[] = ['text' => $sr['judul'] . ': Menunggu pemeriksaan oleh ' . $sr['unitNama'] . '.', 'unit' => null];
+          $recheckNote = !empty($a['at']) ? 'Menunggu pemeriksaan ulang oleh ' . $sr['unitNama'] . ' (diajukan ' . dt($a['at']) . ').' : 'Menunggu pemeriksaan oleh ' . $sr['unitNama'] . '.';
+          $issues[] = ['text' => $sr['judul'] . ': ' . $recheckNote, 'unit' => null];
         }
       }
       foreach ($req as $k) {

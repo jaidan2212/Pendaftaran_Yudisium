@@ -4,7 +4,8 @@ $u = need('toefl');
 $min = (int)setting('toefl_min', '450');
 $view = in_array($_GET['view'] ?? '', ['pengajuan', 'catat', 'riwayat'], true) ? $_GET['view'] : 'pengajuan';
 $qStr = trim((string)($_GET['q'] ?? ''));
-$stFilter = in_array($_GET['st'] ?? '', ['pending', 'held', 'ok'], true) ? $_GET['st'] : '';
+$allowedSt = $view === 'riwayat' ? ['ok', 'held'] : ['pending', 'held', 'recheck'];
+$stFilter = in_array($_GET['st'] ?? '', $allowedSt, true) ? $_GET['st'] : '';
 $pg = max(1, (int)($_GET['pg'] ?? 1));
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -51,15 +52,16 @@ $pgInfo = paginate_info(0, $pg);
 if ($view === 'pengajuan') {
   $w = ["s.unit='toefl'", 'p.verified_at IS NULL'];
   $p = [];
-  if (in_array($stFilter, ['pending', 'held'], true)) { $w[] = 's.status=?'; $p[] = $stFilter; }
+  if ($stFilter === 'recheck') { $w[] = "s.status='pending'"; $w[] = 's.at IS NOT NULL'; }
+  elseif (in_array($stFilter, ['pending', 'held'], true)) { $w[] = 's.status=?'; $p[] = $stFilter; }
   else { $w[] = "s.status IN ('pending','held')"; }
   if ($qStr !== '') {
     $w[] = '(m.nim LIKE ? OR us.nama LIKE ? OR m.prodi LIKE ?)';
     $lk = '%' . $qStr . '%'; array_push($p, $lk, $lk, $lk);
   }
-  [$rows, $pgInfo] = q_paged('p.id,us.nama,m.nim,m.prodi,s.status,s.catatan,t.skor,t.tgl_tes,t.no_sertifikat',
+  [$rows, $pgInfo] = q_paged('p.id,us.nama,m.nim,m.prodi,s.status,s.catatan,s.at,t.skor,t.tgl_tes,t.no_sertifikat',
     'FROM persetujuan s JOIN pendaftaran p ON p.id=s.pendaftaran_id JOIN users us ON us.id=p.mhs_id JOIN mahasiswa m ON m.user_id=p.mhs_id LEFT JOIN skor_toefl t ON t.mhs_id=p.mhs_id WHERE ' . implode(' AND ', $w),
-    'ORDER BY p.submitted_at', $p, $pg);
+    "ORDER BY (s.status='pending' AND s.at IS NOT NULL) DESC, s.at ASC, p.submitted_at ASC", $p, $pg);
 } elseif ($view === 'catat') {
   $w = ['1=1']; $p = [];
   if ($qStr !== '') {
@@ -115,7 +117,7 @@ head($titles[$view], ['nav' => $nav]); ?>
       'name' => 'st',
       'label' => 'Status',
       'value' => $stFilter,
-      'options' => ['' => 'Semua status', 'pending' => 'Diperiksa', 'held' => 'Tertahan'],
+      'options' => ['' => 'Semua status', 'recheck' => 'Periksa Ulang', 'pending' => 'Diperiksa', 'held' => 'Tertahan'],
     ]],
   ]); ?>
 
@@ -143,7 +145,7 @@ head($titles[$view], ['nav' => $nav]); ?>
                     <span class="b none">Belum Ada Skor</span>
                   <?php endif ?>
                 </td>
-                <td data-label="Status"><?= badge($r['status']) ?></td>
+                <td data-label="Status"><?= unit_status_cell($r) ?></td>
                 <td data-label="Aksi">
                   <form method="post" class="row">
                     <?= field() ?><input type="hidden" name="pid" value="<?= $r['id'] ?>"><input type="hidden" name="back" value="pengajuan"><input type="hidden" name="back_q" value="<?= e($qStr) ?>"><input type="hidden" name="back_st" value="<?= e($stFilter) ?>"><input type="hidden" name="back_pg" value="<?= $pgInfo['page'] ?>">

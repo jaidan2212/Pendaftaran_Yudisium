@@ -3,7 +3,8 @@
 function unit_page(array $u, string $unit, array $c): void {
   $view = in_array($_GET['view'] ?? '', ['pengajuan', 'catat', 'riwayat'], true) ? $_GET['view'] : 'pengajuan';
   $qStr = trim((string)($_GET['q'] ?? ''));
-  $stFilter = in_array($_GET['st'] ?? '', ['pending', 'held', 'ok'], true) ? $_GET['st'] : '';
+  $allowedSt = $view === 'riwayat' ? ['ok', 'held'] : ['pending', 'held', 'recheck'];
+  $stFilter = in_array($_GET['st'] ?? '', $allowedSt, true) ? $_GET['st'] : '';
   $pg = max(1, (int)($_GET['pg'] ?? 1));
   $isPerpus = ($unit === 'pustaka');
 
@@ -48,15 +49,16 @@ function unit_page(array $u, string $unit, array $c): void {
   $pgInfo = paginate_info(0, $pg);
   if ($view === 'pengajuan') {
     $w = ['s.unit=?', 'p.verified_at IS NULL']; $p = [$unit];
-    if (in_array($stFilter, ['pending', 'held'], true)) { $w[] = 's.status=?'; $p[] = $stFilter; }
+    if ($stFilter === 'recheck') { $w[] = "s.status='pending'"; $w[] = 's.at IS NOT NULL'; }
+    elseif (in_array($stFilter, ['pending', 'held'], true)) { $w[] = 's.status=?'; $p[] = $stFilter; }
     else { $w[] = "s.status IN ('pending','held')"; }
     if ($qStr !== '') {
       $w[] = '(m.nim LIKE ? OR us.nama LIKE ? OR m.prodi LIKE ?)';
       $lk = '%' . $qStr . '%'; array_push($p, $lk, $lk, $lk);
     }
-    [$rows, $pgInfo] = q_paged('p.id,p.mhs_id,us.nama,m.nim,m.prodi,s.status,s.catatan',
+    [$rows, $pgInfo] = q_paged('p.id,p.mhs_id,us.nama,m.nim,m.prodi,s.status,s.catatan,s.at',
       'FROM persetujuan s JOIN pendaftaran p ON p.id=s.pendaftaran_id JOIN users us ON us.id=p.mhs_id JOIN mahasiswa m ON m.user_id=p.mhs_id WHERE ' . implode(' AND ', $w),
-      'ORDER BY p.submitted_at', $p, $pg);
+      "ORDER BY (s.status='pending' AND s.at IS NOT NULL) DESC, s.at ASC, p.submitted_at ASC", $p, $pg);
     foreach (q('SELECT mhs_id,deskripsi FROM kewajiban WHERE unit=? AND selesai=0', [$unit]) as $k) {
       $by[$k['mhs_id']][] = $k['deskripsi'];
     }
@@ -234,7 +236,7 @@ function unit_page(array $u, string $unit, array $c): void {
         'name' => 'st',
         'label' => 'Status',
         'value' => $stFilter,
-        'options' => ['' => 'Semua status', 'pending' => 'Diperiksa', 'held' => 'Tertahan'],
+        'options' => ['' => 'Semua status', 'recheck' => 'Periksa Ulang', 'pending' => 'Diperiksa', 'held' => 'Tertahan'],
       ]],
     ]); ?>
 
@@ -249,7 +251,7 @@ function unit_page(array $u, string $unit, array $c): void {
                   <td data-label="NIM" class="tnum cell-main"><?= e($r['nim']) ?></td>
                   <td data-label="Nama"><div class="cell-main"><?= e($r['nama']) ?></div><div class="cell-sub"><?= e($r['prodi']) ?></div></td>
                   <td data-label="Catatan"><?= $l ? '<span class="bad-text">' . e(implode('; ', $l)) . '</span>' : '<span class="m">Tidak ada</span>' ?></td>
-                  <td data-label="Status"><?= badge($r['status']) ?></td>
+                  <td data-label="Status"><?= unit_status_cell($r) ?></td>
                   <td data-label="Aksi">
                     <form method="post" class="row">
                       <?= field() ?><input type="hidden" name="pid" value="<?= $r['id'] ?>"><input type="hidden" name="back" value="pengajuan"><input type="hidden" name="back_q" value="<?= e($qStr) ?>"><input type="hidden" name="back_st" value="<?= e($stFilter) ?>"><input type="hidden" name="back_pg" value="<?= $pgInfo['page'] ?>">

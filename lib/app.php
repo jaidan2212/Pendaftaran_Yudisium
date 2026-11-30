@@ -118,6 +118,14 @@ function setting(string $k, string $d = ''): string { $r = q1('SELECT v FROM pen
 function audit(string $aktor, string $msg): void { ex('INSERT INTO audit(at,aktor,pesan) VALUES(?,?,?)', [now(), $aktor, mb_substr($msg, 0, 400)]); }
 function notify(int $uid, string $msg): void { ex('INSERT INTO notifikasi(user_id,pesan,at) VALUES(?,?,?)', [$uid, mb_substr($msg, 0, 400), now()]); }
 function badge(string $st): string { [$c, $t] = BADGE[$st] ?? BADGE['none']; return "<span class=\"b $c\">$t</span>"; }
+function unit_status_cell(array $r): string {
+  $out = badge($r['status']);
+  if ($r['status'] === 'pending' && !empty($r['at'])) {
+    $out .= '<div class="mt-2"><span class="b info">Periksa ulang &middot; ' . e(dt($r['at'])) . '</span></div>';
+    if (!empty($r['catatan'])) $out .= '<div class="cell-sub">Sebelumnya: ' . e($r['catatan']) . '</div>';
+  }
+  return $out;
+}
 /** Mengembalikan gelombang yang sedang dibuka pada tanggal tertentu (default hari ini), atau null jika tutup. */
 function open_wave(?string $onDate = null): ?array {
   $d = $onDate ?? date('Y-m-d');
