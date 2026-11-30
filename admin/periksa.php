@@ -4,7 +4,7 @@ $u = need('admin'); $id = (int)($_GET['id'] ?? $_POST['pid'] ?? 0);
 $p = q1('SELECT p.*,us.nama,m.nim,m.prodi,m.email,m.hp FROM pendaftaran p JOIN users us ON us.id=p.mhs_id JOIN mahasiswa m ON m.user_id=p.mhs_id WHERE p.id=? AND p.submitted_at IS NOT NULL', [$id]);
 if (!$p) { http_response_code(404); exit('Tidak ditemukan.'); }
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && !$p['verified_at']) {
-  $b = q1("SELECT * FROM berkas WHERE id=? AND pendaftaran_id=?", [(int)$_POST['bid'], $id]);
+  $b = q1("SELECT * FROM berkas WHERE id=? AND pendaftaran_id=?", [(int)($_POST['bid'] ?? 0), $id]);
   if ($b) {
     $label = DOCS[$b['jenis']][0]; $note = mb_substr(trim($_POST['note'] ?? ''), 0, 300);
     if (($_POST['act'] ?? '') === 'ok') { ex("UPDATE berkas SET status='ok',catatan='' WHERE id=?", [$b['id']]); audit($u['nama'], "Mengesahkan $label {$p['nama']}"); flash('ok', "$label disahkan."); }

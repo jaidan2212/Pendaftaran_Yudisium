@@ -25,10 +25,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!$p) { http_response_code(404); exit('Tidak ditemukan.'); }
     if (!$p['verified_at']) {
       if ($act === 'ok_all') {
-        ex("UPDATE berkas SET status='ok',catatan='' WHERE pendaftaran_id=? AND status!='ok'", [$pid]);
-        audit($u['nama'], "Mengesahkan seluruh berkas {$p['nama']}");
-        flash('ok', "Seluruh berkas {$p['nama']} disahkan.");
-        finalize($pid);
+        $req = req_kinds($p);
+        $docs = array_column(q('SELECT jenis,status FROM berkas WHERE pendaftaran_id=?', [$pid]), 'status', 'jenis');
+        $missing = array_values(array_filter($req, fn($k) => !isset($docs[$k])));
+        $rejected = array_values(array_filter($req, fn($k) => ($docs[$k] ?? '') === 'rejected'));
+        if ($missing) {
+          flash('bad', 'Tidak dapat mengesahkan semua berkas karena belum lengkap: ' . implode(', ', array_map(fn($k) => DOCS[$k][0], $missing)) . '.');
+        } elseif ($rejected) {
+          flash('bad', 'Tidak dapat mengesahkan semua berkas karena masih ada berkas ditolak yang belum diunggah ulang: ' . implode(', ', array_map(fn($k) => DOCS[$k][0], $rejected)) . '.');
+        } else {
+          $changed = ex("UPDATE berkas SET status='ok',catatan='' WHERE pendaftaran_id=? AND status='uploaded'", [$pid]);
+          if ($changed > 0) {
+            audit($u['nama'], "Mengesahkan seluruh berkas {$p['nama']}");
+            flash('ok', "Seluruh berkas {$p['nama']} disahkan.");
+          } else {
+            flash('ok', "Seluruh berkas {$p['nama']} sudah berstatus sah.");
+          }
+          finalize($pid);
+        }
       } else {
         $b = q1('SELECT * FROM berkas WHERE id=? AND pendaftaran_id=?', [(int)($_POST['bid'] ?? 0), $pid]);
         if ($b) {
@@ -48,6 +62,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
           finalize($pid);
         }
       }
+    } else {
+      flash('wt', "Pendaftaran {$p['nama']} sudah dinyatakan lengkap.");
     }
     $backQs = array_filter([
       'tab' => 'antrean',
@@ -324,23 +340,46 @@ head($titles[$tab], ['nav' => $nav, 'container' => 'wide']); ?>
           <?php endforeach ?>
         </div>
 
+        <?php
+          $selMissing = array_values(array_filter($selReq, fn($k) => !isset($selDocs[$k])));
+          $selRejected = array_values(array_filter($selReq, fn($k) => ($selDocs[$k]['status'] ?? '') === 'rejected'));
+          $selPending = array_values(array_filter($selReq, fn($k) => ($selDocs[$k]['status'] ?? '') === 'uploaded'));
+          $canBulkOk = !$selMissing && !$selRejected && count($selPending) > 0;
+        ?>
+
+        <?php if ($selMissing && !$sel['verified_at']): ?>
+          <div class="notice-box wt mt-3 mb-0">
+            <strong>Berkas belum lengkap:</strong> <?= e(implode(', ', array_map(fn($k) => DOCS[$k][0], $selMissing))) ?> belum diunggah.
+          </div>
+        <?php endif ?>
+
         <?php if (!$sel['verified_at'] && $uploadedDocs): ?>
+          <?php if ($selPending): ?>
+            <form method="post" class="mt-4" style="padding-top:var(--sp-3);border-top:1px solid var(--border)">
+              <?= field() ?><input type="hidden" name="pid" value="<?= $selId ?>"><input type="hidden" name="back_q" value="<?= e($qStr) ?>"><input type="hidden" name="back_prodi" value="<?= e($prodiFilter) ?>"><input type="hidden" name="back_st" value="<?= e($stFilter) ?>">
+              <div class="row-between">
+                <span class="m"><?= count($selPending) ?> berkas menunggu pengesahan</span>
+                <button name="act" value="ok_all" class="btn btn-approve" <?= !$canBulkOk ? 'disabled' : '' ?> data-confirm="Sahkan seluruh <?= count($selPending) ?> berkas menunggu milik <?= e($sel['nama']) ?>?">Berkas Valid (Sahkan Semua)</button>
+              </div>
+              <?php if (!$canBulkOk): ?>
+                <p class="m bad-text mt-2">Pengesahan massal dinonaktifkan selama masih ada berkas yang belum lengkap atau berstatus ditolak.</p>
+              <?php endif ?>
+            </form>
+          <?php endif ?>
+
           <form method="post" class="mt-4" style="padding-top:var(--sp-3);border-top:1px solid var(--border)">
             <?= field() ?><input type="hidden" name="pid" value="<?= $selId ?>"><input type="hidden" name="back_q" value="<?= e($qStr) ?>"><input type="hidden" name="back_prodi" value="<?= e($prodiFilter) ?>"><input type="hidden" name="back_st" value="<?= e($stFilter) ?>">
             <div class="field mb-3">
-              <label class="field-label" for="rev-bid">Berkas (jika ditolak)</label>
+              <label class="field-label" for="rev-bid">Berkas yang Ditolak</label>
               <select id="rev-bid" name="bid">
                 <?php foreach ($uploadedDocs as [$dk, $dx]): ?><option value="<?= $dx['id'] ?>"><?= e(DOCS[$dk][0]) ?></option><?php endforeach ?>
               </select>
             </div>
             <div class="field mb-3">
-              <label class="field-label" for="rev-note">Catatan (diisi jika berkas ditolak)</label>
-              <textarea id="rev-note" name="note" placeholder="Tulis alasan penolakan agar mahasiswa mengunggah ulang..."></textarea>
+              <label class="field-label" for="rev-note">Alasan Penolakan / Catatan Revisi</label>
+              <textarea id="rev-note" name="note" placeholder="Tulis alasan penolakan agar mahasiswa mengunggah ulang..." required></textarea>
             </div>
-            <div class="row">
-              <button name="act" value="ok_all" class="btn btn-approve">Berkas Valid</button>
-              <button name="act" value="tolak" class="btn btn-reject">Tolak &amp; Kirim Notifikasi Revisi</button>
-            </div>
+            <button name="act" value="tolak" class="btn btn-reject">Tolak &amp; Kirim Notifikasi Revisi</button>
           </form>
         <?php endif ?>
       </section>

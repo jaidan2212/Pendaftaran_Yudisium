@@ -38,6 +38,14 @@
     });
   });
 
+  document.querySelectorAll('[data-confirm]').forEach(function (el) {
+    el.addEventListener('click', function (e) {
+      if (!window.confirm(el.getAttribute('data-confirm') || 'Lanjutkan tindakan ini?')) {
+        e.preventDefault();
+      }
+    });
+  });
+
   document.querySelectorAll('[data-preview-btn]').forEach(function (btn) {
     btn.hidden = false;
     btn.addEventListener('click', function () {
