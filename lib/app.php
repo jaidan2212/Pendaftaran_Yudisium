@@ -140,6 +140,47 @@ function active_wave(): array {
 }
 function req_kinds(array $p): array { return array_values(array_filter(array_keys(DOCS), fn($k) => $k !== 'nama' || $p['nama_beda'])); }
 
+/** Validasi berkas unggahan (ekstensi, ukuran, magic bytes, MIME fileinfo, dan struktur JPG/PDF). Mengembalikan [err, ext, size]. */
+function validate_upload(?array $f, array $allowedExts, string $label): array {
+  $fmt = strtoupper(implode('/', $allowedExts));
+  if (!$f || ($f['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) return ['Pilih file terlebih dulu.', '', 0];
+  $errCode = (int)($f['error'] ?? UPLOAD_ERR_OK);
+  $maxMb = (int)(MAX_UPLOAD_KB / 1024);
+  if ($errCode === UPLOAD_ERR_INI_SIZE || $errCode === UPLOAD_ERR_FORM_SIZE) return ["Ukuran file melebihi $maxMb MB.", '', 0];
+  if ($errCode !== UPLOAD_ERR_OK) return ['Unggahan gagal, coba lagi.', '', 0];
+  $tmp = (string)($f['tmp_name'] ?? '');
+  if ($tmp === '' || !is_file($tmp)) return ['File unggahan tidak ditemukan.', '', 0];
+  $size = (int)filesize($tmp);
+  if ($size <= 0) return ['File unggahan kosong.', '', 0];
+  if ($size > MAX_UPLOAD_KB * 1024) return ["Ukuran file melebihi $maxMb MB.", '', 0];
+  $ext = strtolower(pathinfo((string)($f['name'] ?? ''), PATHINFO_EXTENSION));
+  if (!in_array($ext, $allowedExts, true)) return ["$label harus berformat $fmt asli.", '', 0];
+
+  $head = (string)file_get_contents($tmp, false, null, 0, 8);
+  if (!str_starts_with($head, MAGIC[$ext])) return ["$label harus berformat $fmt asli.", '', 0];
+
+  if (function_exists('finfo_open')) {
+    $fi = finfo_open(FILEINFO_MIME_TYPE);
+    $mime = $fi ? (string)finfo_file($fi, $tmp) : '';
+    if ($fi) finfo_close($fi);
+    $allowedMimes = $ext === 'pdf' ? ['application/pdf', 'application/x-pdf'] : ['image/jpeg'];
+    if (!in_array($mime, $allowedMimes, true)) return ["Isi file $label tidak sesuai format $fmt.", '', 0];
+  }
+
+  if ($ext === 'pdf') {
+    $tail = (string)file_get_contents($tmp, false, null, max(0, $size - 2048));
+    if (!str_starts_with($head, '%PDF-') || !str_contains($tail, '%%EOF')) {
+      return ["Struktur file PDF $label tidak valid atau rusak.", '', 0];
+    }
+  } else {
+    $img = @getimagesize($tmp);
+    if (!$img || ($img[2] ?? 0) !== IMAGETYPE_JPEG || ($img[0] ?? 0) <= 0 || ($img[1] ?? 0) <= 0 || $img[0] > 10000 || $img[1] > 10000) {
+      return ["File gambar $label bukan JPEG yang valid.", '', 0];
+    }
+  }
+  return [null, $ext, $size];
+}
+
 // ---------- sesi, hak akses, CSRF ----------
 function redirect(string $to): never { header('Location: ' . $to); exit; }
 function csrf(): string { return $_SESSION['t'] ??= bin2hex(random_bytes(16)); }

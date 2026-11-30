@@ -6,9 +6,11 @@ $b = q1('SELECT b.*,p.mhs_id FROM berkas b JOIN pendaftaran p ON p.id=b.pendafta
 if (!$b || !($u['role'] === 'admin' || ($u['role'] === 'mahasiswa' && (int)$b['mhs_id'] === (int)$u['id']))) { http_response_code(404); exit('Tidak ditemukan.'); }
 $path = STORAGE_DIR . '/berkas/' . basename($b['file']);
 if (!is_file($path)) { http_response_code(404); exit('File tidak ada.'); }
-$pdf = str_ends_with($b['file'], '.pdf');
+$ext = strtolower(pathinfo($b['file'], PATHINFO_EXTENSION));
+$mime = $ext === 'pdf' ? 'application/pdf' : (in_array($ext, ['jpg', 'jpeg'], true) ? 'image/jpeg' : 'application/octet-stream');
+$disp = $mime === 'application/octet-stream' ? 'attachment' : 'inline';
 header('X-Frame-Options: SAMEORIGIN');
-header('Content-Type: ' . ($pdf ? 'application/pdf' : 'image/jpeg'));
-header('Content-Disposition: inline; filename="' . preg_replace('/[^A-Za-z0-9._-]/', '_', $b['asli']) . '"');
+header('Content-Type: ' . $mime);
+header('Content-Disposition: ' . $disp . '; filename="' . preg_replace('/[^A-Za-z0-9._-]/', '_', $b['asli']) . '"');
 header('Content-Length: ' . filesize($path));
 readfile($path);

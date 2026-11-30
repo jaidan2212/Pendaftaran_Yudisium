@@ -11,21 +11,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   } elseif ($act === 'unggah') {
     $k = $_POST['jenis'] ?? ''; $old = q1('SELECT * FROM berkas WHERE pendaftaran_id=? AND jenis=?', [$p['id'], $k]);
     if (!isset(DOCS[$k]) || ($lock && !($old && $old['status'] === 'rejected'))) { http_response_code(400); exit('Tidak diizinkan.'); }
-    [$label, $exts] = DOCS[$k]; $f = $_FILES['file'] ?? null; $err = null;
-    $ext = $f ? strtolower(pathinfo($f['name'], PATHINFO_EXTENSION)) : '';
-    if (!$f || $f['error'] === UPLOAD_ERR_NO_FILE) $err = 'Pilih file terlebih dulu.';
-    elseif ($f['error'] === UPLOAD_ERR_INI_SIZE || $f['error'] === UPLOAD_ERR_FORM_SIZE || $f['size'] > MAX_UPLOAD_KB * 1024) $err = 'Ukuran file melebihi 2 MB.';
-    elseif ($f['error'] !== UPLOAD_ERR_OK) $err = 'Unggahan gagal, coba lagi.';
-    elseif (!in_array($ext, $exts, true) || !str_starts_with((string)file_get_contents($f['tmp_name'], false, null, 0, 4), MAGIC[$ext])) $err = "$label harus berformat " . strtoupper(implode('/', $exts)) . ' asli.';
+    [$label, $exts] = DOCS[$k];
+    [$err, $ext, $size] = validate_upload($_FILES['file'] ?? null, $exts, $label);
     if ($err) flash('bad', $err);
     else {
-      $name = bin2hex(random_bytes(16)) . '.' . ($ext === 'jpeg' ? 'jpg' : $ext); $asli = mb_substr(preg_replace('/[^A-Za-z0-9._ -]/', '_', basename($f['name'])), 0, 150);
-      if (!move_uploaded_file($f['tmp_name'], STORAGE_DIR . '/berkas/' . $name)) { flash('bad', 'Gagal menyimpan file.'); redirect($self . $back); }
+      $dir = STORAGE_DIR . '/berkas';
+      if (!is_dir($dir)) @mkdir($dir, 0755, true);
+      $name = bin2hex(random_bytes(16)) . '.' . ($ext === 'jpeg' ? 'jpg' : $ext);
+      $asli = mb_substr(preg_replace('/[^A-Za-z0-9._ -]/', '_', basename((string)$_FILES['file']['name'])), 0, 150);
+      if (!move_uploaded_file($_FILES['file']['tmp_name'], $dir . '/' . $name)) { flash('bad', 'Gagal menyimpan file.'); redirect($self . $back); }
       if ($old) {
-        @unlink(STORAGE_DIR . '/berkas/' . basename($old['file']));
-        ex("UPDATE berkas SET file=?,asli=?,ukuran=?,status='uploaded',catatan='',at=? WHERE id=?", [$name, $asli, $f['size'], now(), $old['id']]);
+        @unlink($dir . '/' . basename($old['file']));
+        ex("UPDATE berkas SET file=?,asli=?,ukuran=?,status='uploaded',catatan='',at=? WHERE id=?", [$name, $asli, $size, now(), $old['id']]);
         if ($old['status'] === 'rejected') { ex('UPDATE pendaftaran SET reworks=reworks+1 WHERE id=?', [$p['id']]); audit($u['nama'], "Mengunggah ulang $label"); }
-      } else ex('INSERT INTO berkas(pendaftaran_id,jenis,file,asli,ukuran,at) VALUES(?,?,?,?,?,?)', [$p['id'], $k, $name, $asli, $f['size'], now()]);
+      } else ex('INSERT INTO berkas(pendaftaran_id,jenis,file,asli,ukuran,at) VALUES(?,?,?,?,?,?)', [$p['id'], $k, $name, $asli, $size, now()]);
       flash('ok', "$label terunggah (format valid).");
     }
   } elseif ($act === 'kirim' && !$lock) {
