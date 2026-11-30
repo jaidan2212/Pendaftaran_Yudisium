@@ -5,14 +5,17 @@ $min = (int)setting('toefl_min', '450');
 $view = in_array($_GET['view'] ?? '', ['pengajuan', 'catat', 'riwayat'], true) ? $_GET['view'] : 'pengajuan';
 $qStr = trim((string)($_GET['q'] ?? ''));
 $stFilter = in_array($_GET['st'] ?? '', ['pending', 'held', 'ok'], true) ? $_GET['st'] : '';
+$pg = max(1, (int)($_GET['pg'] ?? 1));
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   $act = $_POST['act'] ?? '';
   $backView = in_array($_POST['back'] ?? '', ['pengajuan', 'catat', 'riwayat'], true) ? $_POST['back'] : 'pengajuan';
+  $backPg = max(1, (int)($_POST['back_pg'] ?? 1));
   $backQs = array_filter([
     'view' => $backView,
     'q' => trim((string)($_POST['back_q'] ?? '')),
     'st' => trim((string)($_POST['back_st'] ?? '')),
+    'pg' => $backPg > 1 ? $backPg : '',
   ], fn($v) => $v !== '');
 
   if ($act === 'min') {
@@ -44,6 +47,7 @@ $totalQueue = (int)q1("SELECT COUNT(*) c FROM persetujuan s JOIN pendaftaran p O
 $totalSkor = (int)q1('SELECT COUNT(*) c FROM skor_toefl')['c'];
 
 $rows = []; $list = []; $history = [];
+$pgInfo = paginate_info(0, $pg);
 if ($view === 'pengajuan') {
   $w = ["s.unit='toefl'", 'p.verified_at IS NULL'];
   $p = [];
@@ -53,14 +57,18 @@ if ($view === 'pengajuan') {
     $w[] = '(m.nim LIKE ? OR us.nama LIKE ? OR m.prodi LIKE ?)';
     $lk = '%' . $qStr . '%'; array_push($p, $lk, $lk, $lk);
   }
-  $rows = q('SELECT p.id,us.nama,m.nim,m.prodi,s.status,s.catatan,t.skor,t.tgl_tes,t.no_sertifikat FROM persetujuan s JOIN pendaftaran p ON p.id=s.pendaftaran_id JOIN users us ON us.id=p.mhs_id JOIN mahasiswa m ON m.user_id=p.mhs_id LEFT JOIN skor_toefl t ON t.mhs_id=p.mhs_id WHERE ' . implode(' AND ', $w) . ' ORDER BY p.submitted_at LIMIT 100', $p);
+  [$rows, $pgInfo] = q_paged('p.id,us.nama,m.nim,m.prodi,s.status,s.catatan,t.skor,t.tgl_tes,t.no_sertifikat',
+    'FROM persetujuan s JOIN pendaftaran p ON p.id=s.pendaftaran_id JOIN users us ON us.id=p.mhs_id JOIN mahasiswa m ON m.user_id=p.mhs_id LEFT JOIN skor_toefl t ON t.mhs_id=p.mhs_id WHERE ' . implode(' AND ', $w),
+    'ORDER BY p.submitted_at', $p, $pg);
 } elseif ($view === 'catat') {
   $w = ['1=1']; $p = [];
   if ($qStr !== '') {
     $w[] = '(m.nim LIKE ? OR us.nama LIKE ? OR m.prodi LIKE ? OR t.no_sertifikat LIKE ?)';
     $lk = '%' . $qStr . '%'; array_push($p, $lk, $lk, $lk, $lk);
   }
-  $list = q('SELECT t.*,us.nama,m.nim,m.prodi FROM skor_toefl t JOIN users us ON us.id=t.mhs_id JOIN mahasiswa m ON m.user_id=t.mhs_id WHERE ' . implode(' AND ', $w) . ' ORDER BY t.tgl_tes DESC, t.mhs_id DESC LIMIT 100', $p);
+  [$list, $pgInfo] = q_paged('t.*,us.nama,m.nim,m.prodi',
+    'FROM skor_toefl t JOIN users us ON us.id=t.mhs_id JOIN mahasiswa m ON m.user_id=t.mhs_id WHERE ' . implode(' AND ', $w),
+    'ORDER BY t.tgl_tes DESC, t.mhs_id DESC', $p, $pg);
 } else {
   $w = ["s.unit='toefl'"]; $p = [];
   if (in_array($stFilter, ['ok', 'held'], true)) { $w[] = 's.status=?'; $p[] = $stFilter; }
@@ -69,7 +77,9 @@ if ($view === 'pengajuan') {
     $w[] = '(m.nim LIKE ? OR us.nama LIKE ? OR m.prodi LIKE ? OR s.catatan LIKE ?)';
     $lk = '%' . $qStr . '%'; array_push($p, $lk, $lk, $lk, $lk);
   }
-  $history = q('SELECT p.id,us.nama,m.nim,m.prodi,s.status,s.catatan,s.at,t.skor FROM persetujuan s JOIN pendaftaran p ON p.id=s.pendaftaran_id JOIN users us ON us.id=p.mhs_id JOIN mahasiswa m ON m.user_id=p.mhs_id LEFT JOIN skor_toefl t ON t.mhs_id=p.mhs_id WHERE ' . implode(' AND ', $w) . ' ORDER BY s.at DESC LIMIT 100', $p);
+  [$history, $pgInfo] = q_paged('p.id,us.nama,m.nim,m.prodi,s.status,s.catatan,s.at,t.skor',
+    'FROM persetujuan s JOIN pendaftaran p ON p.id=s.pendaftaran_id JOIN users us ON us.id=p.mhs_id JOIN mahasiswa m ON m.user_id=p.mhs_id LEFT JOIN skor_toefl t ON t.mhs_id=p.mhs_id WHERE ' . implode(' AND ', $w),
+    'ORDER BY s.at DESC', $p, $pg);
 }
 
 $nav = [
@@ -136,7 +146,7 @@ head($titles[$view], ['nav' => $nav]); ?>
                 <td data-label="Status"><?= badge($r['status']) ?></td>
                 <td data-label="Aksi">
                   <form method="post" class="row">
-                    <?= field() ?><input type="hidden" name="pid" value="<?= $r['id'] ?>"><input type="hidden" name="back" value="pengajuan"><input type="hidden" name="back_q" value="<?= e($qStr) ?>"><input type="hidden" name="back_st" value="<?= e($stFilter) ?>">
+                    <?= field() ?><input type="hidden" name="pid" value="<?= $r['id'] ?>"><input type="hidden" name="back" value="pengajuan"><input type="hidden" name="back_q" value="<?= e($qStr) ?>"><input type="hidden" name="back_st" value="<?= e($stFilter) ?>"><input type="hidden" name="back_pg" value="<?= $pgInfo['page'] ?>">
                     <input type="text" name="note" placeholder="Alasan jika ditolak/ditahan" value="<?= e($r['status'] === 'held' ? $r['catatan'] : '') ?>" style="flex:1 1 160px;min-width:140px">
                     <button name="act" value="ok" class="btn btn-approve btn-sm">Setujui</button>
                     <button name="act" value="tahan" class="btn btn-reject btn-sm">Tolak</button>
@@ -147,6 +157,7 @@ head($titles[$view], ['nav' => $nav]); ?>
           </tbody>
         </table>
       </div>
+      <?php render_pager($pgInfo, ['view' => 'pengajuan', 'q' => $qStr, 'st' => $stFilter]); ?>
     <?php else: ?>
       <?php empty_state($qStr !== '' || $stFilter !== '' ? 'Data pengajuan tidak ditemukan' : 'Tidak ada pengajuan menunggu', $qStr !== '' || $stFilter !== '' ? 'Coba kata kunci NIM atau nama lain.' : 'Seluruh pengajuan persetujuan TOEFL sudah diproses.'); ?>
     <?php endif ?>
@@ -200,7 +211,7 @@ head($titles[$view], ['nav' => $nav]); ?>
 
   <div class="sec-head" style="margin-top:0">
     <h2 class="sec-title">Skor TOEFL Tercatat</h2>
-    <span class="sec-count"><?= count($list) ?> ditampilkan</span>
+    <span class="sec-count"><?= $pgInfo['total'] ?> data</span>
   </div>
   <div class="table-wrap">
     <?php if ($list): ?>
@@ -223,6 +234,7 @@ head($titles[$view], ['nav' => $nav]); ?>
           </tbody>
         </table>
       </div>
+      <?php render_pager($pgInfo, ['view' => 'catat', 'q' => $qStr]); ?>
     <?php else: ?>
       <?php empty_state($qStr !== '' ? 'Skor TOEFL tidak ditemukan' : 'Belum ada skor TOEFL tercatat', $qStr !== '' ? 'Periksa kata kunci pencarian Anda.' : 'Tambahkan skor mahasiswa melalui form di atas.'); ?>
     <?php endif ?>
@@ -234,7 +246,7 @@ head($titles[$view], ['nav' => $nav]); ?>
       <h1>Riwayat Persetujuan Unit TOEFL</h1>
       <p class="page-head-sub">Daftar persetujuan dan penahanan Unit TOEFL yang sudah diproses.</p>
     </div>
-    <span class="sec-count"><?= count($history) ?> data</span>
+    <span class="sec-count"><?= $pgInfo['total'] ?> data</span>
   </header>
 
   <?php search_bar([
@@ -271,6 +283,7 @@ head($titles[$view], ['nav' => $nav]); ?>
           </tbody>
         </table>
       </div>
+      <?php render_pager($pgInfo, ['view' => 'riwayat', 'q' => $qStr, 'st' => $stFilter]); ?>
     <?php else: ?>
       <?php empty_state($qStr !== '' || $stFilter !== '' ? 'Riwayat tidak ditemukan' : 'Belum ada riwayat persetujuan', $qStr !== '' || $stFilter !== '' ? 'Coba ubah kata kunci atau status filter.' : 'Riwayat persetujuan maupun penahanan Unit TOEFL akan tampil di sini.'); ?>
     <?php endif ?>

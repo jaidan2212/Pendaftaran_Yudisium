@@ -6,6 +6,7 @@ $qStr = trim((string)($_GET['q'] ?? ''));
 $prodiFilter = trim((string)($_GET['prodi'] ?? ''));
 $stFilter = in_array($_GET['st'] ?? '', ['antrean', 'siap', 'revisi', 'valid'], true) ? $_GET['st'] : '';
 $g = (int)($_GET['g'] ?? 0);
+$pg = max(1, (int)($_GET['pg'] ?? 1));
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   $act = $_POST['act'] ?? '';
@@ -152,7 +153,9 @@ head($titles[$tab], ['nav' => $nav, 'container' => 'wide']); ?>
     $where[] = '(m.nim LIKE ? OR us.nama LIKE ? OR m.prodi LIKE ?)';
     $lk = '%' . $qStr . '%'; array_push($params, $lk, $lk, $lk);
   }
-  $yRows = q('SELECT m.nim,us.nama,m.prodi,w.nama gelombang,p.verified_at FROM pendaftaran p JOIN users us ON us.id=p.mhs_id JOIN mahasiswa m ON m.user_id=p.mhs_id JOIN gelombang w ON w.id=p.gelombang_id WHERE ' . implode(' AND ', $where) . ' ORDER BY p.verified_at DESC', $params);
+  [$yRows, $pgInfo] = q_paged('m.nim,us.nama,m.prodi,w.nama gelombang,p.verified_at',
+    'FROM pendaftaran p JOIN users us ON us.id=p.mhs_id JOIN mahasiswa m ON m.user_id=p.mhs_id JOIN gelombang w ON w.id=p.gelombang_id WHERE ' . implode(' AND ', $where),
+    'ORDER BY p.verified_at DESC', $params, $pg);
   $waves = q('SELECT id,nama FROM gelombang ORDER BY tutup');
   $waveOpts = ['0' => 'Semua gelombang'];
   foreach ($waves as $wv) $waveOpts[(string)$wv['id']] = $wv['nama'];
@@ -162,7 +165,7 @@ head($titles[$tab], ['nav' => $nav, 'container' => 'wide']); ?>
       <h1>Daftar Yudisiawan</h1>
       <p class="page-head-sub">Disusun otomatis oleh sistem setelah berkas valid dan ketiga unit menyetujui.</p>
     </div>
-    <span class="sec-count"><?= count($yRows) ?> yudisiawan</span>
+    <span class="sec-count"><?= $pgInfo['total'] ?> yudisiawan</span>
   </header>
 
   <?php search_bar([
@@ -185,7 +188,7 @@ head($titles[$tab], ['nav' => $nav, 'container' => 'wide']); ?>
           <tbody>
             <?php foreach ($yRows as $i => $yr): ?>
               <tr>
-                <td data-label="No" class="tnum m"><?= $i + 1 ?></td>
+                <td data-label="No" class="tnum m"><?= $pgInfo['offset'] + $i + 1 ?></td>
                 <td data-label="NIM" class="tnum cell-main"><?= e($yr['nim']) ?></td>
                 <td data-label="Nama" class="cell-main"><?= e($yr['nama']) ?></td>
                 <td data-label="Prodi"><?= e($yr['prodi']) ?></td>
@@ -197,6 +200,7 @@ head($titles[$tab], ['nav' => $nav, 'container' => 'wide']); ?>
           </tbody>
         </table>
       </div>
+      <?php render_pager($pgInfo, ['tab' => 'yudisiawan', 'q' => $qStr, 'prodi' => $prodiFilter, 'g' => $g > 0 ? (string)$g : '']); ?>
     <?php else: ?>
       <?php empty_state($qStr !== '' || $prodiFilter !== '' || $g > 0 ? 'Data yudisiawan tidak ditemukan' : 'Belum ada yudisiawan', $qStr !== '' || $prodiFilter !== '' || $g > 0 ? 'Coba kata kunci atau filter lain.' : 'Pendaftar otomatis tampil setelah seluruh berkas dan unit disetujui.'); ?>
     <?php endif ?>
@@ -219,13 +223,23 @@ head($titles[$tab], ['nav' => $nav, 'container' => 'wide']); ?>
     return true;
   }));
 
-  $selId = (int)($_GET['id'] ?? ($filtered[0]['id'] ?? 0));
+  $reqId = (int)($_GET['id'] ?? 0);
+  if (!isset($_GET['pg']) && $reqId > 0) {
+    foreach ($filtered as $idx => $cand) {
+      if ((int)$cand['id'] === $reqId) { $pg = (int)floor($idx / 25) + 1; break; }
+    }
+  }
+  $pgInfo = paginate_info(count($filtered), $pg, 25);
+  $pagedRows = array_slice($filtered, $pgInfo['offset'], $pgInfo['per_page']);
+
+  $selId = $reqId ?: (int)($pagedRows[0]['id'] ?? 0);
   $sel = null;
-  foreach ($filtered as $cand) if ((int)$cand['id'] === $selId) { $sel = $cand; break; }
-  if (!$sel && $filtered) { $sel = $filtered[0]; $selId = (int)$sel['id']; }
+  foreach ($pagedRows as $cand) if ((int)$cand['id'] === $selId) { $sel = $cand; break; }
+  if (!$sel && $pagedRows) { $sel = $pagedRows[0]; $selId = (int)$sel['id']; }
   $selDocs = $sel ? array_column(q('SELECT * FROM berkas WHERE pendaftaran_id=?', [$selId]), null, 'jenis') : [];
   $selReq = $sel ? req_kinds($sel) : [];
   $keepQs = array_filter(['tab' => 'antrean', 'q' => $qStr, 'prodi' => $prodiFilter, 'st' => $stFilter], fn($v) => $v !== '');
+  $pickBase = $keepQs + ($pgInfo['page'] > 1 ? ['pg' => $pgInfo['page']] : []);
 ?>
   <header class="page-head">
     <div>
@@ -260,10 +274,10 @@ head($titles[$tab], ['nav' => $nav, 'container' => 'wide']); ?>
           <table class="tbl tbl-resp">
             <thead><tr><th>NIM</th><th>Nama</th><th>Status</th><th></th></tr></thead>
             <tbody>
-              <?php foreach ($filtered as $r):
+              <?php foreach ($pagedRows as $r):
                 $isSel = (int)$r['id'] === $selId;
                 $rowSt = $r['verified_at'] ? ['ok', 'Valid'] : ($r['rej'] || in_array('held', $r['ap'], true) ? ['held', 'Revisi'] : ['wait', 'Diperiksa']);
-                $pickHref = '?' . http_build_query($keepQs + ['id' => $r['id']]);
+                $pickHref = '?' . http_build_query($pickBase + ['id' => $r['id']]);
               ?>
                 <tr class="<?= $isSel ? 'is-selected' : '' ?>">
                   <td data-label="NIM" class="tnum cell-main"><?= e($r['nim']) ?></td>
@@ -280,6 +294,7 @@ head($titles[$tab], ['nav' => $nav, 'container' => 'wide']); ?>
             </tbody>
           </table>
         </div>
+        <?php render_pager($pgInfo, $keepQs); ?>
       </div>
 
       <section class="detail-panel" aria-labelledby="detail-mhs-title">

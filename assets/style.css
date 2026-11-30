@@ -2084,3 +2084,67 @@ ul.feed-list li:first-child {
 .mb-5 {
   margin-bottom: var(--sp-5);
 }
+
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.pager-info {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.pager-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.pager-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 4px 10px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-family: var(--font-display);
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+a.pager-btn:hover {
+  background: var(--role-soft);
+  border-color: var(--role);
+  color: var(--role-ink);
+  text-decoration: none;
+}
+
+.pager-btn.is-active {
+  background: var(--role);
+  border-color: var(--role);
+  color: #fff;
+}
+
+.pager-btn.is-disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.pager-gap {
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 0.85rem;
+}

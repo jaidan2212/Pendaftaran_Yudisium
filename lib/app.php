@@ -45,6 +45,72 @@ function db(): PDO {
 function q(string $sql, array $a = []): array { $s = db()->prepare($sql); $s->execute($a); return $s->fetchAll(); }
 function q1(string $sql, array $a = []): ?array { return q($sql, $a)[0] ?? null; }
 function ex(string $sql, array $a = []): int { $s = db()->prepare($sql); $s->execute($a); return $s->rowCount(); }
+
+function paginate_info(int $total, int $page, int $perPage = 25): array {
+  $pages = max(1, (int)ceil($total / $perPage));
+  $page = max(1, min($page, $pages));
+  $offset = ($page - 1) * $perPage;
+  return [
+    'total' => $total,
+    'per_page' => $perPage,
+    'page' => $page,
+    'pages' => $pages,
+    'offset' => $offset,
+    'from' => $total > 0 ? $offset + 1 : 0,
+    'to' => min($total, $offset + $perPage),
+  ];
+}
+
+function q_paged(string $cols, string $fromWhere, string $orderBy, array $params, int $page, int $perPage = 25): array {
+  $total = (int)q1("SELECT COUNT(*) c $fromWhere", $params)['c'];
+  $pg = paginate_info($total, $page, $perPage);
+  $rows = $total > 0 ? q("SELECT $cols $fromWhere $orderBy LIMIT {$pg['per_page']} OFFSET {$pg['offset']}", $params) : [];
+  return [$rows, $pg];
+}
+
+function render_pager(array $pg, array $params = [], string $paramName = 'pg'): void {
+  if ($pg['pages'] <= 1) return;
+  $cur = $pg['page'];
+  $last = $pg['pages'];
+  $clean = array_filter($params, fn($v) => $v !== '' && $v !== null);
+  $url = function (int $p) use ($clean, $paramName): string {
+    $q = $clean;
+    if ($p > 1) $q[$paramName] = $p; else unset($q[$paramName]);
+    $qs = http_build_query($q);
+    return $qs !== '' ? ('?' . $qs) : './';
+  };
+  $nums = [1];
+  for ($i = max(2, $cur - 1); $i <= min($last - 1, $cur + 1); $i++) $nums[] = $i;
+  if ($last > 1) $nums[] = $last;
+  $nums = array_values(array_unique($nums));
+  sort($nums);
+  ?>
+  <nav class="pager" aria-label="Navigasi halaman">
+    <span class="pager-info tnum">Menampilkan <?= $pg['from'] ?>–<?= $pg['to'] ?> dari <?= $pg['total'] ?> data</span>
+    <div class="pager-links">
+      <?php if ($cur > 1): ?>
+        <a class="pager-btn" href="<?= e($url($cur - 1)) ?>" aria-label="Halaman sebelumnya">&lsaquo; Sebelumnya</a>
+      <?php else: ?>
+        <span class="pager-btn is-disabled" aria-disabled="true">&lsaquo; Sebelumnya</span>
+      <?php endif ?>
+      <?php $prev = 0; foreach ($nums as $n):
+        if ($prev && $n > $prev + 1) echo '<span class="pager-gap" aria-hidden="true">&hellip;</span>';
+        $prev = $n;
+        if ($n === $cur): ?>
+          <span class="pager-btn is-active tnum" aria-current="page"><?= $n ?></span>
+        <?php else: ?>
+          <a class="pager-btn tnum" href="<?= e($url($n)) ?>"><?= $n ?></a>
+        <?php endif ?>
+      <?php endforeach ?>
+      <?php if ($cur < $last): ?>
+        <a class="pager-btn" href="<?= e($url($cur + 1)) ?>" aria-label="Halaman berikutnya">Berikutnya &rsaquo;</a>
+      <?php else: ?>
+        <span class="pager-btn is-disabled" aria-disabled="true">Berikutnya &rsaquo;</span>
+      <?php endif ?>
+    </div>
+  </nav>
+  <?php
+}
 function e($s): string { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 function now(): string { return date('Y-m-d H:i:s'); }
 function dt(?string $s): string { return $s ? substr($s, 0, 16) : '-'; }

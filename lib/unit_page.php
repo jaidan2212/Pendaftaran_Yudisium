@@ -4,16 +4,19 @@ function unit_page(array $u, string $unit, array $c): void {
   $view = in_array($_GET['view'] ?? '', ['pengajuan', 'catat', 'riwayat'], true) ? $_GET['view'] : 'pengajuan';
   $qStr = trim((string)($_GET['q'] ?? ''));
   $stFilter = in_array($_GET['st'] ?? '', ['pending', 'held', 'ok'], true) ? $_GET['st'] : '';
+  $pg = max(1, (int)($_GET['pg'] ?? 1));
   $isPerpus = ($unit === 'pustaka');
 
   if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $act = $_POST['act'] ?? '';
     $defaultBack = in_array($act, ['tambah', 'selesai'], true) ? 'catat' : 'pengajuan';
     $backView = in_array($_POST['back'] ?? '', ['pengajuan', 'catat', 'riwayat'], true) ? $_POST['back'] : $defaultBack;
+    $backPg = max(1, (int)($_POST['back_pg'] ?? 1));
     $backQs = array_filter([
       'view' => $backView,
       'q' => trim((string)($_POST['back_q'] ?? '')),
       'st' => trim((string)($_POST['back_st'] ?? '')),
+      'pg' => $backPg > 1 ? $backPg : '',
     ], fn($v) => $v !== '');
 
     if ($act === 'tambah') {
@@ -42,6 +45,7 @@ function unit_page(array $u, string $unit, array $c): void {
   $totalAktif = (int)q1('SELECT COUNT(*) c FROM kewajiban WHERE unit=? AND selesai=0', [$unit])['c'];
 
   $rows = []; $aktif = []; $history = []; $by = [];
+  $pgInfo = paginate_info(0, $pg);
   if ($view === 'pengajuan') {
     $w = ['s.unit=?', 'p.verified_at IS NULL']; $p = [$unit];
     if (in_array($stFilter, ['pending', 'held'], true)) { $w[] = 's.status=?'; $p[] = $stFilter; }
@@ -50,7 +54,9 @@ function unit_page(array $u, string $unit, array $c): void {
       $w[] = '(m.nim LIKE ? OR us.nama LIKE ? OR m.prodi LIKE ?)';
       $lk = '%' . $qStr . '%'; array_push($p, $lk, $lk, $lk);
     }
-    $rows = q('SELECT p.id,p.mhs_id,us.nama,m.nim,m.prodi,s.status,s.catatan FROM persetujuan s JOIN pendaftaran p ON p.id=s.pendaftaran_id JOIN users us ON us.id=p.mhs_id JOIN mahasiswa m ON m.user_id=p.mhs_id WHERE ' . implode(' AND ', $w) . ' ORDER BY p.submitted_at LIMIT 100', $p);
+    [$rows, $pgInfo] = q_paged('p.id,p.mhs_id,us.nama,m.nim,m.prodi,s.status,s.catatan',
+      'FROM persetujuan s JOIN pendaftaran p ON p.id=s.pendaftaran_id JOIN users us ON us.id=p.mhs_id JOIN mahasiswa m ON m.user_id=p.mhs_id WHERE ' . implode(' AND ', $w),
+      'ORDER BY p.submitted_at', $p, $pg);
     foreach (q('SELECT mhs_id,deskripsi FROM kewajiban WHERE unit=? AND selesai=0', [$unit]) as $k) {
       $by[$k['mhs_id']][] = $k['deskripsi'];
     }
@@ -60,7 +66,9 @@ function unit_page(array $u, string $unit, array $c): void {
       $w[] = '(m.nim LIKE ? OR us.nama LIKE ? OR k.deskripsi LIKE ?)';
       $lk = '%' . $qStr . '%'; array_push($p, $lk, $lk, $lk);
     }
-    $aktif = q('SELECT k.*,us.nama,m.nim,m.prodi FROM kewajiban k JOIN users us ON us.id=k.mhs_id JOIN mahasiswa m ON m.user_id=k.mhs_id WHERE ' . implode(' AND ', $w) . ' ORDER BY k.at DESC LIMIT 100', $p);
+    [$aktif, $pgInfo] = q_paged('k.*,us.nama,m.nim,m.prodi',
+      'FROM kewajiban k JOIN users us ON us.id=k.mhs_id JOIN mahasiswa m ON m.user_id=k.mhs_id WHERE ' . implode(' AND ', $w),
+      'ORDER BY k.at DESC', $p, $pg);
   } else {
     $w = ['s.unit=?']; $p = [$unit];
     if (in_array($stFilter, ['ok', 'held'], true)) { $w[] = 's.status=?'; $p[] = $stFilter; }
@@ -69,7 +77,9 @@ function unit_page(array $u, string $unit, array $c): void {
       $w[] = '(m.nim LIKE ? OR us.nama LIKE ? OR m.prodi LIKE ? OR s.catatan LIKE ?)';
       $lk = '%' . $qStr . '%'; array_push($p, $lk, $lk, $lk, $lk);
     }
-    $history = q('SELECT p.id,us.nama,m.nim,m.prodi,s.status,s.catatan,s.at FROM persetujuan s JOIN pendaftaran p ON p.id=s.pendaftaran_id JOIN users us ON us.id=p.mhs_id JOIN mahasiswa m ON m.user_id=p.mhs_id WHERE ' . implode(' AND ', $w) . ' ORDER BY s.at DESC LIMIT 100', $p);
+    [$history, $pgInfo] = q_paged('p.id,us.nama,m.nim,m.prodi,s.status,s.catatan,s.at',
+      'FROM persetujuan s JOIN pendaftaran p ON p.id=s.pendaftaran_id JOIN users us ON us.id=p.mhs_id JOIN mahasiswa m ON m.user_id=p.mhs_id WHERE ' . implode(' AND ', $w),
+      'ORDER BY s.at DESC', $p, $pg);
   }
 
   $catatLabel = $isPerpus ? 'Catat Pinjaman' : 'Catat Tanggungan';
@@ -92,7 +102,7 @@ function unit_page(array $u, string $unit, array $c): void {
         <h1>Riwayat Persetujuan <?= e(UNITS[$unit]) ?></h1>
         <p class="page-head-sub">Rekam persetujuan dan penahanan syarat bebas <?= e(strtolower($c['label'])) ?>.</p>
       </div>
-      <span class="sec-count"><?= count($history) ?> data</span>
+      <span class="sec-count"><?= $pgInfo['total'] ?> data</span>
     </header>
 
     <?php search_bar([
@@ -128,6 +138,7 @@ function unit_page(array $u, string $unit, array $c): void {
             </tbody>
           </table>
         </div>
+        <?php render_pager($pgInfo, ['view' => 'riwayat', 'q' => $qStr, 'st' => $stFilter]); ?>
       <?php else: ?>
         <?php empty_state($qStr !== '' || $stFilter !== '' ? 'Riwayat tidak ditemukan' : 'Belum ada riwayat persetujuan', $qStr !== '' || $stFilter !== '' ? 'Coba kata kunci pencarian lain.' : 'Riwayat persetujuan dan penahanan akan tampil di sini.'); ?>
       <?php endif ?>
@@ -166,7 +177,7 @@ function unit_page(array $u, string $unit, array $c): void {
 
         <div class="sec-head" style="margin-top:0">
           <h2 class="sec-title"><?= e($isPerpus ? 'Daftar Pinjaman Aktif' : 'Daftar Tanggungan Aktif') ?></h2>
-          <span class="sec-count"><?= count($aktif) ?> data</span>
+          <span class="sec-count"><?= $pgInfo['total'] ?> data</span>
         </div>
         <div class="table-wrap">
           <?php if ($aktif): ?>
@@ -188,7 +199,7 @@ function unit_page(array $u, string $unit, array $c): void {
                       <td data-label="Dicatat" class="tnum m"><?= dt($k['at']) ?></td>
                       <td data-label="Aksi">
                         <form method="post" style="margin:0">
-                          <?= field() ?><input type="hidden" name="act" value="selesai"><input type="hidden" name="id" value="<?= $k['id'] ?>"><input type="hidden" name="back" value="catat"><input type="hidden" name="back_q" value="<?= e($qStr) ?>">
+                          <?= field() ?><input type="hidden" name="act" value="selesai"><input type="hidden" name="id" value="<?= $k['id'] ?>"><input type="hidden" name="back" value="catat"><input type="hidden" name="back_q" value="<?= e($qStr) ?>"><input type="hidden" name="back_pg" value="<?= $pgInfo['page'] ?>">
                           <button class="btn btn-secondary btn-sm">Tandai Selesai</button>
                         </form>
                       </td>
@@ -197,6 +208,7 @@ function unit_page(array $u, string $unit, array $c): void {
                 </tbody>
               </table>
             </div>
+            <?php render_pager($pgInfo, ['view' => 'catat', 'q' => $qStr]); ?>
           <?php else: ?>
             <?php empty_state($qStr !== '' ? 'Catatan aktif tidak ditemukan' : ($isPerpus ? 'Tidak ada pinjaman aktif' : 'Tidak ada tanggungan aktif'), $qStr !== '' ? 'Coba kata kunci NIM atau nama lain.' : 'Belum ada catatan aktif.'); ?>
           <?php endif ?>
@@ -240,7 +252,7 @@ function unit_page(array $u, string $unit, array $c): void {
                   <td data-label="Status"><?= badge($r['status']) ?></td>
                   <td data-label="Aksi">
                     <form method="post" class="row">
-                      <?= field() ?><input type="hidden" name="pid" value="<?= $r['id'] ?>"><input type="hidden" name="back" value="pengajuan"><input type="hidden" name="back_q" value="<?= e($qStr) ?>"><input type="hidden" name="back_st" value="<?= e($stFilter) ?>">
+                      <?= field() ?><input type="hidden" name="pid" value="<?= $r['id'] ?>"><input type="hidden" name="back" value="pengajuan"><input type="hidden" name="back_q" value="<?= e($qStr) ?>"><input type="hidden" name="back_st" value="<?= e($stFilter) ?>"><input type="hidden" name="back_pg" value="<?= $pgInfo['page'] ?>">
                       <input type="text" name="note" placeholder="<?= e($isPerpus ? 'Alasan (kosong = dari catatan)' : 'Alasan penahanan') ?>" value="<?= e($r['status'] === 'held' ? $r['catatan'] : '') ?>" style="flex:1 1 170px;min-width:140px">
                       <button name="act" value="ok" class="btn btn-approve btn-sm">Setujui</button>
                       <button name="act" value="tahan" class="btn btn-reject btn-sm">Tolak</button>
@@ -251,6 +263,7 @@ function unit_page(array $u, string $unit, array $c): void {
             </tbody>
           </table>
         </div>
+        <?php render_pager($pgInfo, ['view' => 'pengajuan', 'q' => $qStr, 'st' => $stFilter]); ?>
       <?php else: ?>
         <?php empty_state($qStr !== '' || $stFilter !== '' ? 'Pengajuan tidak ditemukan' : 'Tidak ada pengajuan menunggu', $qStr !== '' || $stFilter !== '' ? 'Coba kata kunci NIM atau nama lain.' : 'Semua pengajuan pada unit ini sudah diproses.'); ?>
       <?php endif ?>

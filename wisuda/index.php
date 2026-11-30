@@ -4,6 +4,7 @@ $u = need('wisuda');
 $g = (int)($_GET['g'] ?? 0);
 $qStr = trim((string)($_GET['q'] ?? ''));
 $prodiFilter = trim((string)($_GET['prodi'] ?? ''));
+$pg = max(1, (int)($_GET['pg'] ?? 1));
 
 $where = ['p.verified_at IS NOT NULL'];
 $params = [];
@@ -15,7 +16,12 @@ if ($qStr !== '') {
   $params[] = $like; $params[] = $like; $params[] = $like;
 }
 
-$rows = q('SELECT m.nim,us.nama,m.prodi,w.nama gelombang,p.verified_at FROM pendaftaran p JOIN users us ON us.id=p.mhs_id JOIN mahasiswa m ON m.user_id=p.mhs_id JOIN gelombang w ON w.id=p.gelombang_id WHERE ' . implode(' AND ', $where) . ' ORDER BY p.verified_at DESC', $params);
+$fromWhere = 'FROM pendaftaran p JOIN users us ON us.id=p.mhs_id JOIN mahasiswa m ON m.user_id=p.mhs_id JOIN gelombang w ON w.id=p.gelombang_id WHERE ' . implode(' AND ', $where);
+if (isset($_GET['csv']) || isset($_GET['excel'])) {
+  $rows = q('SELECT m.nim,us.nama,m.prodi,w.nama gelombang,p.verified_at ' . $fromWhere . ' ORDER BY p.verified_at DESC', $params);
+} else {
+  [$rows, $pgInfo] = q_paged('m.nim,us.nama,m.prodi,w.nama gelombang,p.verified_at', $fromWhere, 'ORDER BY p.verified_at DESC', $params, $pg);
+}
 
 if (isset($_GET['csv'])) {
   header('Content-Type: text/csv; charset=utf-8'); header('Content-Disposition: attachment; filename="daftar-yudisiawan.csv"'); echo "\xEF\xBB\xBF";
@@ -44,7 +50,7 @@ $waveOpts = ['0' => 'Semua gelombang'];
 foreach ($waves as $w) $waveOpts[(string)$w['id']] = $w['nama'];
 
 $nav = [
-  ['href' => './', 'label' => 'Daftar Yudisiawan', 'active' => true, 'count' => count($rows) ?: null],
+  ['href' => './', 'label' => 'Daftar Yudisiawan', 'active' => true, 'count' => $pgInfo['total'] ?: null],
 ];
 head('Daftar Yudisiawan', ['nav' => $nav]); ?>
 
@@ -75,7 +81,7 @@ head('Daftar Yudisiawan', ['nav' => $nav]); ?>
         <tbody>
           <?php foreach ($rows as $i => $r): ?>
             <tr>
-              <td data-label="No" class="tnum m"><?= $i + 1 ?></td>
+              <td data-label="No" class="tnum m"><?= $pgInfo['offset'] + $i + 1 ?></td>
               <td data-label="NIM" class="tnum cell-main"><?= e($r['nim']) ?></td>
               <td data-label="Nama" class="cell-main"><?= e($r['nama']) ?></td>
               <td data-label="Program Studi"><?= e($r['prodi']) ?></td>
@@ -87,6 +93,7 @@ head('Daftar Yudisiawan', ['nav' => $nav]); ?>
         </tbody>
       </table>
     </div>
+    <?php render_pager($pgInfo, ['q' => $qStr, 'prodi' => $prodiFilter, 'g' => $g > 0 ? (string)$g : '']); ?>
   <?php else: ?>
     <?php empty_state('Belum ada yudisiawan', 'Belum terdapat mahasiswa yang dinyatakan lengkap sesuai filter pencarian saat ini.'); ?>
   <?php endif ?>

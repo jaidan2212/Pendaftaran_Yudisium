@@ -4,6 +4,7 @@ $u = need('sistem');
 $tab = ($_GET['tab'] ?? '') === 'audit' ? 'audit' : 'akun';
 $qStr = trim((string)($_GET['q'] ?? ''));
 $roleFilter = trim((string)($_GET['role'] ?? ''));
+$pg = max(1, (int)($_GET['pg'] ?? 1));
 $staffRoles = array_filter(ROLES, fn($k) => $k !== 'mahasiswa', ARRAY_FILTER_USE_KEY);
 
 function rand_pw(): string { return substr(strtr(base64_encode(random_bytes(9)), '+/=', 'abc'), 0, 10); }
@@ -43,7 +44,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       audit($u['nama'], "Mengubah status akun #$id");
     }
   }
-  redirect('?' . http_build_query(array_filter(['tab' => $tab, 'q' => trim((string)($_POST['back_q'] ?? '')), 'role' => trim((string)($_POST['back_role'] ?? ''))], fn($v) => $v !== '')));
+  $backPg = max(1, (int)($_POST['back_pg'] ?? 1));
+  redirect('?' . http_build_query(array_filter(['tab' => $tab, 'q' => trim((string)($_POST['back_q'] ?? '')), 'role' => trim((string)($_POST['back_role'] ?? '')), 'pg' => $backPg > 1 ? $backPg : ''], fn($v) => $v !== '')));
 }
 
 $totalAccounts = (int)q1("SELECT COUNT(*) c FROM users WHERE role!='mahasiswa'")['c'];
@@ -61,7 +63,7 @@ head($titles[$tab], ['nav' => $nav]); ?>
     $w[] = '(username LIKE ? OR nama LIKE ?)';
     $lk = '%' . $qStr . '%'; array_push($p, $lk, $lk);
   }
-  $accounts = q('SELECT * FROM users WHERE ' . implode(' AND ', $w) . ' ORDER BY role,username', $p);
+  [$accounts, $pgInfo] = q_paged('*', 'FROM users WHERE ' . implode(' AND ', $w), 'ORDER BY role,username', $p, $pg);
 ?>
   <header class="page-head">
     <div>
@@ -109,7 +111,7 @@ head($titles[$tab], ['nav' => $nav]); ?>
     ]],
   ]); ?>
 
-  <div class="sec-head" style="margin-top:0"><h2 class="sec-title">Daftar Akun Admin &amp; Unit</h2><span class="sec-count"><?= count($accounts) ?></span></div>
+  <div class="sec-head" style="margin-top:0"><h2 class="sec-title">Daftar Akun Admin &amp; Unit</h2><span class="sec-count"><?= $pgInfo['total'] ?></span></div>
   <div class="table-wrap">
     <?php if ($accounts): ?>
       <div class="table-scroll">
@@ -124,7 +126,7 @@ head($titles[$tab], ['nav' => $nav]); ?>
                 <td data-label="Status"><?= $isAktif ? '<span class="b ok">Aktif</span>' : '<span class="b held">Nonaktif</span>' ?></td>
                 <td data-label="Aksi">
                   <form method="post" class="row">
-                    <?= field() ?><input type="hidden" name="id" value="<?= $r['id'] ?>"><input type="hidden" name="back_q" value="<?= e($qStr) ?>"><input type="hidden" name="back_role" value="<?= e($roleFilter) ?>">
+                    <?= field() ?><input type="hidden" name="id" value="<?= $r['id'] ?>"><input type="hidden" name="back_q" value="<?= e($qStr) ?>"><input type="hidden" name="back_role" value="<?= e($roleFilter) ?>"><input type="hidden" name="back_pg" value="<?= $pgInfo['page'] ?>">
                     <button name="act" value="reset" class="btn btn-secondary btn-sm">Reset Sandi</button>
                     <button name="act" value="aktif" class="btn <?= $isAktif ? 'btn-danger' : 'btn-outline' ?> btn-sm"><?= $isAktif ? 'Nonaktifkan' : 'Aktifkan' ?></button>
                   </form>
@@ -134,6 +136,7 @@ head($titles[$tab], ['nav' => $nav]); ?>
           </tbody>
         </table>
       </div>
+      <?php render_pager($pgInfo, ['tab' => 'akun', 'q' => $qStr, 'role' => $roleFilter]); ?>
     <?php else: ?><?php empty_state($qStr !== '' || $roleFilter !== '' ? 'Akun tidak ditemukan' : 'Belum ada akun petugas/admin', $qStr !== '' || $roleFilter !== '' ? 'Coba kata kunci atau peran lain.' : 'Tambahkan akun baru pada form di atas.'); ?><?php endif ?>
   </div>
 
@@ -143,14 +146,14 @@ head($titles[$tab], ['nav' => $nav]); ?>
     $w[] = '(aktor LIKE ? OR pesan LIKE ?)';
     $lk = '%' . $qStr . '%'; array_push($p, $lk, $lk);
   }
-  $logs = q('SELECT * FROM audit WHERE ' . implode(' AND ', $w) . ' ORDER BY id DESC LIMIT 100', $p);
+  [$logs, $pgInfo] = q_paged('*', 'FROM audit WHERE ' . implode(' AND ', $w), 'ORDER BY id DESC', $p, $pg);
 ?>
   <header class="page-head">
     <div>
       <h1>Riwayat Aktivitas</h1>
-      <p class="page-head-sub">100 catatan aktivitas terbaru sistem.</p>
+      <p class="page-head-sub">Catatan aktivitas sistem terbaru hingga terdahulu.</p>
     </div>
-    <span class="sec-count"><?= count($logs) ?> catatan</span>
+    <span class="sec-count"><?= $pgInfo['total'] ?> catatan</span>
   </header>
 
   <?php search_bar([
@@ -177,6 +180,7 @@ head($titles[$tab], ['nav' => $nav]); ?>
           </tbody>
         </table>
       </div>
+      <?php render_pager($pgInfo, ['tab' => 'audit', 'q' => $qStr]); ?>
     <?php else: ?><?php empty_state($qStr !== '' ? 'Aktivitas tidak ditemukan' : 'Belum ada riwayat aktivitas', $qStr !== '' ? 'Coba kata kunci lain.' : 'Catatan aktivitas akan tampil di sini.'); ?><?php endif ?>
   </div>
 <?php endif;
