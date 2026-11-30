@@ -1,0 +1,13 @@
+# Unggahan berkas baru oleh pengguna lokal diabaikan,
+# sementara berkas dummy & .gitkeep tetap disertakan agar data contoh langsung berjalan.
+/storage/berkas/*
+!/storage/berkas/.gitkeep
+!/storage/berkas/dummy_*
+
+# File sistem & editor
+.DS_Store
+Thumbs.db
+.env
+.vscode/
+.idea/
+*.log

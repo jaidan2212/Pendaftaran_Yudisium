@@ -1,0 +1,333 @@
+<?php
+require __DIR__ . '/../lib/app.php';
+$u = need('mahasiswa'); $p = my_pendaftaran($u); $self = BASE . '/mahasiswa/';
+$lock = (bool)$p['submitted_at']; $act = $_POST['act'] ?? '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+  $back = in_array($_POST['back'] ?? '', ['daftar', 'status', 'bukti'], true) ? '?page=' . $_POST['back'] : '';
+  if ($act === 'profil' && !$lock) {
+    ex('UPDATE mahasiswa SET email=?,hp=? WHERE user_id=?', [mb_substr(trim($_POST['email'] ?? ''), 0, 120), mb_substr(trim($_POST['hp'] ?? ''), 0, 20), $u['id']]);
+    ex('UPDATE pendaftaran SET nama_beda=? WHERE id=?', [isset($_POST['nama_beda']) ? 1 : 0, $p['id']]); flash('ok', 'Data tersimpan.');
+  } elseif ($act === 'unggah') {
+    $k = $_POST['jenis'] ?? ''; $old = q1('SELECT * FROM berkas WHERE pendaftaran_id=? AND jenis=?', [$p['id'], $k]);
+    if (!isset(DOCS[$k]) || ($lock && !($old && $old['status'] === 'rejected'))) { http_response_code(400); exit('Tidak diizinkan.'); }
+    [$label, $exts] = DOCS[$k]; $f = $_FILES['file'] ?? null; $err = null;
+    $ext = $f ? strtolower(pathinfo($f['name'], PATHINFO_EXTENSION)) : '';
+    if (!$f || $f['error'] === UPLOAD_ERR_NO_FILE) $err = 'Pilih file terlebih dulu.';
+    elseif ($f['error'] === UPLOAD_ERR_INI_SIZE || $f['error'] === UPLOAD_ERR_FORM_SIZE || $f['size'] > MAX_UPLOAD_KB * 1024) $err = 'Ukuran file melebihi 2 MB.';
+    elseif ($f['error'] !== UPLOAD_ERR_OK) $err = 'Unggahan gagal, coba lagi.';
+    elseif (!in_array($ext, $exts, true) || !str_starts_with((string)file_get_contents($f['tmp_name'], false, null, 0, 4), MAGIC[$ext])) $err = "$label harus berformat " . strtoupper(implode('/', $exts)) . ' asli.';
+    if ($err) flash('bad', $err);
+    else {
+      $name = bin2hex(random_bytes(16)) . '.' . ($ext === 'jpeg' ? 'jpg' : $ext); $asli = mb_substr(preg_replace('/[^A-Za-z0-9._ -]/', '_', basename($f['name'])), 0, 150);
+      if (!move_uploaded_file($f['tmp_name'], STORAGE_DIR . '/berkas/' . $name)) { flash('bad', 'Gagal menyimpan file.'); redirect($self . $back); }
+      if ($old) {
+        @unlink(STORAGE_DIR . '/berkas/' . basename($old['file']));
+        ex("UPDATE berkas SET file=?,asli=?,ukuran=?,status='uploaded',catatan='',at=? WHERE id=?", [$name, $asli, $f['size'], now(), $old['id']]);
+        if ($old['status'] === 'rejected') { ex('UPDATE pendaftaran SET reworks=reworks+1 WHERE id=?', [$p['id']]); audit($u['nama'], "Mengunggah ulang $label"); }
+      } else ex('INSERT INTO berkas(pendaftaran_id,jenis,file,asli,ukuran,at) VALUES(?,?,?,?,?,?)', [$p['id'], $k, $name, $asli, $f['size'], now()]);
+      flash('ok', "$label terunggah (format valid).");
+    }
+  } elseif ($act === 'kirim' && !$lock) {
+    $have = array_column(q('SELECT jenis FROM berkas WHERE pendaftaran_id=?', [$p['id']]), 'jenis');
+    $miss = array_map(fn($k) => DOCS[$k][0], array_diff(req_kinds($p), $have));
+    if ($miss) flash('bad', 'Belum ada: ' . implode(', ', $miss));
+    elseif (!filter_var($u['email'], FILTER_VALIDATE_EMAIL)) flash('bad', 'Isi dan simpan email aktif yang benar.');
+    elseif (strlen(preg_replace('/\D/', '', $u['hp'])) < 9) flash('bad', 'Isi dan simpan nomor WhatsApp yang benar.');
+    elseif (!isset($_POST['setuju'])) flash('bad', 'Centang pernyataan kebenaran data.');
+    else {
+      ex('UPDATE pendaftaran SET submitted_at=? WHERE id=?', [now(), $p['id']]);
+      foreach (array_keys(UNITS) as $un) ex("REPLACE INTO persetujuan(pendaftaran_id,unit,status) VALUES(?,?,'pending')", [$p['id'], $un]);
+      notify((int)$u['id'], 'Pendaftaran diterima. Permohonan dikirim ke Unit TOEFL, Perpustakaan, dan Unit bebas tanggungan secara bersamaan.');
+      audit($u['nama'], 'Mengirim pendaftaran yudisium'); flash('ok', 'Pendaftaran terkirim.');
+      redirect($self . '?page=status');
+    }
+  } elseif ($act === 'periksa_ulang' && isset(UNITS[$_POST['unit'] ?? ''])) {
+    ex("UPDATE persetujuan SET status='pending' WHERE pendaftaran_id=? AND unit=? AND status='held'", [$p['id'], $_POST['unit']]);
+    audit($u['nama'], 'Meminta ' . UNITS[$_POST['unit']] . ' memeriksa ulang');
+    flash('ok', 'Permintaan periksa ulang dikirim ke ' . UNITS[$_POST['unit']] . '.');
+  }
+  redirect($self . $back);
+}
+
+$docs = array_column(q('SELECT * FROM berkas WHERE pendaftaran_id=?', [$p['id']]), null, 'jenis');
+$ap = array_column(q('SELECT * FROM persetujuan WHERE pendaftaran_id=?', [$p['id']]), null, 'unit');
+$req = req_kinds($p); $w = active_wave(); $left = (int)((strtotime($w['tutup']) - strtotime(date('Y-m-d'))) / 86400);
+$rej = array_map(fn($k) => DOCS[$k][0], array_filter($req, fn($k) => ($docs[$k]['status'] ?? '') === 'rejected'));
+$held = array_map(fn($k) => UNITS[$k], array_keys(array_filter($ap, fn($a) => $a['status'] === 'held')));
+$allok = $ap && count(array_filter($ap, fn($a) => $a['status'] === 'ok')) === 3;
+$ready = count(array_filter($req, fn($k) => isset($docs[$k])));
+$vw = $p['verified_at'] ? q1('SELECT * FROM gelombang WHERE id=?', [$p['gelombang_id']]) : null;
+
+if (isset($_GET['pdf']) && $lock && $allok) {
+  require_once __DIR__ . '/../lib/pdf.php';
+  output_bukti_pdf([
+    'no' => 'YDS/' . ($vw ? $vw['id'] : $w['id']) . '/' . $u['nim'],
+    'nim' => $u['nim'],
+    'nama' => $u['nama'],
+    'prodi' => $u['prodi'],
+    'wave' => $vw ? $vw['nama'] : $w['nama'],
+    'submitted' => dt($p['submitted_at']),
+    'status' => $p['verified_at'] ? 'Terdaftar yudisium' : 'Semua persyaratan unit terpenuhi',
+    'jadwal' => $vw ? ($vw['jadwal'] ?? '') : '',
+  ]);
+}
+
+$defaultPage = $p['verified_at'] ? 'bukti' : ($lock && !$rej ? 'status' : 'daftar');
+$page = in_array($_GET['page'] ?? '', ['daftar', 'status', 'bukti'], true) ? $_GET['page'] : $defaultPage;
+$notif = q('SELECT * FROM notifikasi WHERE user_id=? ORDER BY id DESC LIMIT 15', [$u['id']]);
+
+$nav = [
+  ['href' => '?page=daftar', 'label' => 'Pendaftaran Yudisium', 'active' => $page === 'daftar'],
+  ['href' => '?page=status', 'label' => 'Status Persyaratan', 'active' => $page === 'status', 'count' => ($rej || $held) ? (count($rej) + count($held)) : null],
+  ['href' => '?page=bukti', 'label' => 'Bukti & Notifikasi', 'active' => $page === 'bukti', 'count' => count($notif) ?: null],
+];
+$titles = [
+  'daftar' => 'Pendaftaran Yudisium Terpadu',
+  'status' => 'Status Persyaratan Yudisium',
+  'bukti' => 'Bukti Pendaftaran & Notifikasi',
+];
+head($titles[$page], ['nav' => $nav]); ?>
+
+<?php if ($page === 'daftar'): ?>
+  <header class="page-head">
+    <div>
+      <h1>Pendaftaran Yudisium Terpadu</h1>
+      <p class="page-head-sub">Isi data dan unggah semua berkas persyaratan dalam satu halaman.</p>
+    </div>
+    <?php if ($lock): ?><span class="b info">Terkirim</span><?php endif ?>
+  </header>
+
+  <form method="post" class="panel panel-pad mb-4">
+    <?= field() ?><input type="hidden" name="act" value="profil"><input type="hidden" name="back" value="daftar">
+    <div class="form-grid-3 mb-3">
+      <div class="field"><label class="field-label" for="mhs-nim">NIM</label><input id="mhs-nim" class="tnum" type="text" value="<?= e($u['nim']) ?>" readonly></div>
+      <div class="field"><label class="field-label" for="mhs-nama">Nama (sesuai SIAKAD)</label><input id="mhs-nama" type="text" value="<?= e($u['nama']) ?>" readonly></div>
+      <div class="field"><label class="field-label" for="mhs-prodi">Program Studi</label><input id="mhs-prodi" type="text" value="<?= e($u['prodi']) ?>" readonly></div>
+    </div>
+    <div class="form-grid">
+      <div class="field"><label class="field-label" for="mhs-email">Email Aktif</label><input id="mhs-email" type="email" name="email" value="<?= e($u['email']) ?>" placeholder="nama@email.com" <?= $lock ? 'readonly' : 'required' ?>></div>
+      <div class="field"><label class="field-label" for="mhs-hp">Nomor WhatsApp</label><input id="mhs-hp" class="tnum" type="tel" name="hp" value="<?= e($u['hp']) ?>" placeholder="08xxxxxxxxxx" <?= $lock ? 'readonly' : 'required' ?>></div>
+    </div>
+    <?php if (!$lock): ?>
+      <label class="check-row mt-3">
+        <input type="checkbox" name="nama_beda" <?= $p['nama_beda'] ? 'checked' : '' ?>>
+        <span>Ejaan nama di ijazah SLTA berbeda dengan data SIAKAD (menampilkan Surat Pembetulan Nama dari SLTA)</span>
+      </label>
+      <div class="mt-3"><button class="btn btn-secondary">Simpan Data</button></div>
+    <?php endif ?>
+  </form>
+
+  <div class="sec-head">
+    <h2 class="sec-title">Berkas Persyaratan</h2>
+    <span class="sec-count tnum"><?= $ready ?> dari <?= count($req) ?> terunggah (maks. 2 MB/file)</span>
+  </div>
+  <div class="table-wrap mb-4">
+    <div class="table-scroll">
+      <table class="tbl tbl-resp">
+        <thead><tr><th>Berkas</th><th>File</th><th>Status Validasi</th><th></th></tr></thead>
+        <tbody>
+          <?php foreach ($req as $k):
+            $x = $docs[$k] ?? null;
+            $st = $x['status'] ?? 'none';
+            $canUpload = !$lock || ($x && $x['status'] === 'rejected');
+          ?>
+            <tr>
+              <td data-label="Berkas">
+                <div class="cell-main"><?= e(DOCS[$k][0]) ?></div>
+                <div class="cell-sub"><?= e(DOCS[$k][2]) ?> (<?= e(strtoupper(implode('/', DOCS[$k][1]))) ?>)</div>
+              </td>
+              <td data-label="File">
+                <?= $x ? '<span class="mono" style="font-size:0.82rem">' . e($x['asli']) . '</span>' : '<span class="m">Belum ada</span>' ?>
+              </td>
+              <td data-label="Status Validasi">
+                <?php if (!$x): ?>
+                  <span class="b wait">Belum diunggah</span>
+                <?php elseif ($st === 'ok'): ?>
+                  <span class="b ok">Valid</span>
+                <?php elseif ($st === 'rejected'): ?>
+                  <span class="b held">Ditolak<?= $x['catatan'] ? ': ' . e($x['catatan']) : '' ?></span>
+                <?php else: ?>
+                  <span class="b ok">Terunggah (Format Valid)</span>
+                <?php endif ?>
+              </td>
+              <td data-label="Aksi">
+                <div class="row">
+                  <?php if ($x): ?><a class="btn btn-secondary btn-sm" href="<?= BASE ?>/berkas.php?id=<?= $x['id'] ?>" target="_blank" rel="noopener">Lihat</a><?php endif ?>
+                  <?php if ($canUpload): ?>
+                    <form method="post" enctype="multipart/form-data" class="doc-upload-form">
+                      <?= field() ?><input type="hidden" name="act" value="unggah"><input type="hidden" name="back" value="daftar"><input type="hidden" name="jenis" value="<?= $k ?>">
+                      <input type="file" name="file" accept=".<?= implode(',.', DOCS[$k][1]) ?>" aria-label="Pilih file <?= e(DOCS[$k][0]) ?>" required>
+                      <button class="btn <?= $st === 'rejected' ? 'btn-primary' : 'btn-secondary' ?> btn-sm"><?= $st === 'rejected' ? 'Unggah ulang' : ($x ? 'Ganti' : 'Unggah') ?></button>
+                    </form>
+                  <?php endif ?>
+                </div>
+              </td>
+            </tr>
+          <?php endforeach ?>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="notice-box info">
+    Format berkas dan kesesuaian data dengan SIAKAD diperiksa otomatis oleh sistem saat berkas diunggah.
+  </div>
+
+  <?php if (!$lock): ?>
+    <form method="post" class="panel panel-pad">
+      <?= field() ?><input type="hidden" name="act" value="kirim"><input type="hidden" name="back" value="daftar">
+      <label class="check-row mb-3">
+        <input type="checkbox" name="setuju">
+        <span>Saya menyatakan data dan berkas di atas benar dan sesuai aslinya. Tanpa pengumpulan berkas fisik maupun surat bebas tanggungan kertas.</span>
+      </label>
+      <button class="btn btn-primary btn-lg">Kirim Pendaftaran</button>
+    </form>
+  <?php endif ?>
+
+<?php elseif ($page === 'status'): ?>
+  <header class="page-head">
+    <div>
+      <h1>Status Persyaratan Yudisium</h1>
+      <p class="page-head-sub">Persetujuan dari unit terkait dapat dipantau langsung tanpa mendatangi unit.</p>
+    </div>
+  </header>
+
+  <div class="notice-box <?= $p['verified_at'] ? 'ok' : ($left <= 3 ? 'wt' : 'info') ?>">
+    <?php if ($p['verified_at']): ?>
+      <strong>Terdaftar yudisium (<?= e($vw['nama']) ?>):</strong> Seluruh persyaratan dan berkas telah dinyatakan valid.
+    <?php elseif ($w['buka'] > date('Y-m-d')): ?>
+      <strong>Pengingat gelombang:</strong> <?= e($w['nama']) ?> dibuka pada <strong><?= e($w['buka']) ?></strong>.
+    <?php else: ?>
+      <strong>Pengingat gelombang:</strong> <?= e($w['nama']) ?> ditutup pada <strong><?= e($w['tutup']) ?></strong><?= $left >= 0 && $left <= 3 ? " ($left hari lagi)" : '' ?>. Segera selesaikan persyaratan yang masih tertahan.
+    <?php endif ?>
+  </div>
+
+  <?php
+  $syaratRows = [
+    ['unit' => 'toefl', 'judul' => 'Skor TOEFL memenuhi ketentuan', 'unitNama' => 'Unit Penyelenggara TOEFL'],
+    ['unit' => 'pustaka', 'judul' => 'Bebas pinjam perpustakaan', 'unitNama' => 'Perpustakaan'],
+    ['unit' => 'tgg', 'judul' => 'Bebas tanggungan unit', 'unitNama' => 'Unit Penandatangan Bebas Tanggungan'],
+  ];
+  ?>
+
+  <div class="table-wrap mb-4">
+    <div class="table-scroll">
+      <table class="tbl tbl-resp">
+        <thead><tr><th>Persyaratan</th><th>Unit yang Menyetujui</th><th>Status</th></tr></thead>
+        <tbody>
+          <?php foreach ($syaratRows as $sr):
+            $a = $lock ? ($ap[$sr['unit']] ?? ['status' => 'pending', 'catatan' => '']) : ['status' => 'none', 'catatan' => ''];
+          ?>
+            <tr>
+              <td data-label="Persyaratan" class="cell-main"><?= e($sr['judul']) ?></td>
+              <td data-label="Unit yang Menyetujui"><?= e($sr['unitNama']) ?></td>
+              <td data-label="Status">
+                <?php if (!$lock): ?><span class="b none">Belum diajukan</span>
+                <?php elseif ($a['status'] === 'ok'): ?><span class="b ok">Disetujui</span>
+                <?php elseif ($a['status'] === 'held'): ?><span class="b held">Belum disetujui</span>
+                <?php else: ?><span class="b wait">Diperiksa</span><?php endif ?>
+              </td>
+            </tr>
+          <?php endforeach ?>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <section class="panel panel-pad" aria-labelledby="chk-title">
+    <h2 id="chk-title" class="mb-3">Checklist Kekurangan</h2>
+    <?php
+    $issues = [];
+    if (!$lock) {
+      $missingDocs = array_diff($req, array_keys($docs));
+      if ($missingDocs) $issues[] = ['text' => 'Unggah berkas yang belum lengkap: ' . implode(', ', array_map(fn($k) => DOCS[$k][0], $missingDocs)) . '.', 'unit' => null];
+      $issues[] = ['text' => 'Kirim pendaftaran pada menu Pendaftaran Yudisium untuk memulai pemeriksaan oleh unit terkait.', 'unit' => null, 'href' => '?page=daftar'];
+    } else {
+      foreach ($syaratRows as $sr) {
+        $a = $ap[$sr['unit']] ?? ['status' => 'pending', 'catatan' => ''];
+        if ($a['status'] === 'held') {
+          $issues[] = ['text' => $sr['judul'] . ': ' . ($a['catatan'] ?: 'Selesaikan administrasi pada ' . $sr['unitNama']) . ', lalu ajukan kembali persetujuan.', 'unit' => $sr['unit']];
+        } elseif ($a['status'] !== 'ok') {
+          $issues[] = ['text' => $sr['judul'] . ': Menunggu pemeriksaan oleh ' . $sr['unitNama'] . '.', 'unit' => null];
+        }
+      }
+      foreach ($req as $k) {
+        if (($docs[$k]['status'] ?? '') === 'rejected') {
+          $issues[] = ['text' => 'Berkas ' . DOCS[$k][0] . ' ditolak (' . ($docs[$k]['catatan'] ?: 'perlu perbaikan') . ').', 'unit' => null, 'href' => '?page=daftar'];
+        }
+      }
+    }
+    ?>
+
+    <?php if ($issues): ?>
+      <ul class="checklist-list">
+        <?php foreach ($issues as $it): ?>
+          <li class="checklist-item">
+            <span>&#9744; <?= e($it['text']) ?></span>
+            <?php if (!empty($it['unit'])): ?>
+              <form method="post" style="margin:0">
+                <?= field() ?><input type="hidden" name="act" value="periksa_ulang"><input type="hidden" name="back" value="status"><input type="hidden" name="unit" value="<?= e($it['unit']) ?>">
+                <button class="btn btn-primary btn-sm">Minta Periksa Ulang</button>
+              </form>
+            <?php elseif (!empty($it['href'])): ?>
+              <a class="btn btn-secondary btn-sm" href="<?= e($it['href']) ?>">Buka Pendaftaran</a>
+            <?php endif ?>
+          </li>
+        <?php endforeach ?>
+      </ul>
+    <?php else: ?>
+      <div class="m ok-text">Semua persyaratan unit telah disetujui<?= $p['verified_at'] ? ' dan berkas telah dinyatakan valid.' : '. Menunggu verifikasi berkas oleh Admin Akademik.' ?></div>
+    <?php endif ?>
+  </section>
+
+<?php else: ?>
+  <header class="page-head">
+    <div>
+      <h1>Bukti Pendaftaran &amp; Notifikasi</h1>
+      <p class="page-head-sub">Bukti pendaftaran terbit otomatis dalam bentuk digital sehingga tidak perlu dicetak.</p>
+    </div>
+  </header>
+
+  <section class="panel panel-pad mb-4" aria-labelledby="bukti-title">
+    <div class="row-between mb-3">
+      <h2 id="bukti-title">Bukti Pendaftaran Yudisium (Digital)</h2>
+      <?php if ($lock && $allok): ?>
+        <a class="btn btn-primary btn-sm" href="?page=bukti&pdf=1"><?= icon('download', 15) ?> Unduh PDF</a>
+      <?php endif ?>
+    </div>
+
+    <?php if ($lock && $allok): ?>
+      <dl class="dl-list">
+        <div class="dl-row"><dt>No. Pendaftaran</dt><dd class="mono tnum"><strong>YDS/<?= e($vw ? $vw['id'] : $w['id']) ?>/<?= e($u['nim']) ?></strong></dd></div>
+        <div class="dl-row"><dt>NIM / Nama</dt><dd><?= e($u['nim']) ?> / <?= e($u['nama']) ?></dd></div>
+        <div class="dl-row"><dt>Program Studi</dt><dd><?= e($u['prodi']) ?></dd></div>
+        <div class="dl-row">
+          <dt>Status</dt>
+          <dd><?= $p['verified_at'] ? '<span class="b ok">Terdaftar yudisium</span>' : '<span class="b info">Persyaratan unit terpenuhi</span>' ?></dd>
+        </div>
+        <?php if ($vw && $vw['jadwal']): ?>
+          <div class="dl-row"><dt>Jadwal Pagelaran Yudisium</dt><dd><strong><?= e($vw['jadwal']) ?></strong></dd></div>
+        <?php endif ?>
+      </dl>
+    <?php else: ?>
+      <div class="notice-box info mb-0">
+        Bukti pendaftaran digital diterbitkan otomatis setelah pendaftaran dikirim dan ketiga unit terkait menyetujui persyaratan Anda.
+      </div>
+    <?php endif ?>
+  </section>
+
+  <section class="panel panel-pad" aria-labelledby="notif-title">
+    <h2 id="notif-title" class="mb-3">Notifikasi</h2>
+    <?php if ($notif): ?>
+      <ul class="feed-list">
+        <?php foreach ($notif as $x): ?>
+          <li><div class="m tnum"><?= dt($x['at']) ?></div><div><?= e($x['pesan']) ?></div></li>
+        <?php endforeach ?>
+      </ul>
+    <?php else: ?>
+      <div class="m">Belum ada notifikasi.</div>
+    <?php endif ?>
+  </section>
+<?php endif;
+foot();
