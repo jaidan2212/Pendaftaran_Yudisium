@@ -29,9 +29,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       flash('ok', "$label terunggah (format valid).");
     }
   } elseif ($act === 'kirim' && !$lock) {
+    $open = open_wave();
     $have = array_column(q('SELECT jenis FROM berkas WHERE pendaftaran_id=?', [$p['id']]), 'jenis');
     $miss = array_map(fn($k) => DOCS[$k][0], array_diff(req_kinds($p), $have));
-    if ($miss) flash('bad', 'Belum ada: ' . implode(', ', $miss));
+    if (!$open) {
+      $nw = active_wave();
+      if ($nw['id'] > 0 && $nw['buka'] > date('Y-m-d')) flash('bad', "Pendaftaran belum dibuka. {$nw['nama']} dibuka pada {$nw['buka']} s.d. {$nw['tutup']}.");
+      elseif ($nw['id'] > 0 && $nw['tutup'] < date('Y-m-d')) flash('bad', "Periode pendaftaran {$nw['nama']} sudah ditutup pada {$nw['tutup']}.");
+      else flash('bad', 'Belum ada gelombang pendaftaran yudisium yang sedang dibuka.');
+    } elseif ($miss) flash('bad', 'Belum ada: ' . implode(', ', $miss));
     elseif (!filter_var($u['email'], FILTER_VALIDATE_EMAIL)) flash('bad', 'Isi dan simpan email aktif yang benar.');
     elseif (strlen(preg_replace('/\D/', '', $u['hp'])) < 9) flash('bad', 'Isi dan simpan nomor WhatsApp yang benar.');
     elseif (!isset($_POST['setuju'])) flash('bad', 'Centang pernyataan kebenaran data.');
@@ -52,7 +58,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $docs = array_column(q('SELECT * FROM berkas WHERE pendaftaran_id=?', [$p['id']]), null, 'jenis');
 $ap = array_column(q('SELECT * FROM persetujuan WHERE pendaftaran_id=?', [$p['id']]), null, 'unit');
-$req = req_kinds($p); $w = active_wave(); $left = (int)((strtotime($w['tutup']) - strtotime(date('Y-m-d'))) / 86400);
+$req = req_kinds($p); $today = date('Y-m-d'); $openWave = open_wave($today); $w = $openWave ?? active_wave(); $left = (int)((strtotime($w['tutup']) - strtotime($today)) / 86400);
 $rej = array_map(fn($k) => DOCS[$k][0], array_filter($req, fn($k) => ($docs[$k]['status'] ?? '') === 'rejected'));
 $held = array_map(fn($k) => UNITS[$k], array_keys(array_filter($ap, fn($a) => $a['status'] === 'held')));
 $allok = $ap && count(array_filter($ap, fn($a) => $a['status'] === 'ok')) === 3;
@@ -97,6 +103,20 @@ head($titles[$page], ['nav' => $nav]); ?>
     </div>
     <?php if ($lock): ?><span class="b info">Terkirim</span><?php endif ?>
   </header>
+
+  <?php if (!$lock): ?>
+    <div class="notice-box <?= $openWave ? ($left <= 3 ? 'wt' : 'info') : 'wt' ?> mb-4">
+      <?php if ($openWave): ?>
+        <strong><?= e($openWave['nama']) ?> sedang dibuka:</strong> Batas pengiriman pendaftaran sampai <strong><?= e($openWave['tutup']) ?></strong><?= $left === 0 ? ' (hari ini terakhir)' : ($left <= 3 ? " ($left hari lagi)" : '') ?>.
+      <?php elseif ($w['id'] > 0 && $w['buka'] > $today): ?>
+        <strong>Pendaftaran belum dibuka:</strong> Anda dapat melengkapi data dan berkas terlebih dulu, namun pengiriman pendaftaran baru dibuka pada <strong><?= e($w['buka']) ?></strong> (<?= e($w['nama']) ?>).
+      <?php elseif ($w['id'] > 0): ?>
+        <strong>Pendaftaran ditutup:</strong> <?= e($w['nama']) ?> telah ditutup pada <strong><?= e($w['tutup']) ?></strong>. Menunggu gelombang berikutnya dibuka.
+      <?php else: ?>
+        <strong>Pendaftaran belum tersedia:</strong> Belum ada gelombang pendaftaran yudisium yang dijadwalkan.
+      <?php endif ?>
+    </div>
+  <?php endif ?>
 
   <form method="post" class="panel panel-pad mb-4">
     <?= field() ?><input type="hidden" name="act" value="profil"><input type="hidden" name="back" value="daftar">
@@ -178,10 +198,13 @@ head($titles[$page], ['nav' => $nav]); ?>
     <form method="post" class="panel panel-pad">
       <?= field() ?><input type="hidden" name="act" value="kirim"><input type="hidden" name="back" value="daftar">
       <label class="check-row mb-3">
-        <input type="checkbox" name="setuju">
+        <input type="checkbox" name="setuju" <?= !$openWave ? 'disabled' : '' ?>>
         <span>Saya menyatakan data dan berkas di atas benar dan sesuai aslinya. Tanpa pengumpulan berkas fisik maupun surat bebas tanggungan kertas.</span>
       </label>
-      <button class="btn btn-primary btn-lg">Kirim Pendaftaran</button>
+      <button class="btn btn-primary btn-lg" <?= !$openWave ? 'disabled' : '' ?>>Kirim Pendaftaran</button>
+      <?php if (!$openWave): ?>
+        <p class="m mt-2">Tombol kirim aktif saat periode gelombang pendaftaran sedang dibuka.</p>
+      <?php endif ?>
     </form>
   <?php endif ?>
 
@@ -193,13 +216,17 @@ head($titles[$page], ['nav' => $nav]); ?>
     </div>
   </header>
 
-  <div class="notice-box <?= $p['verified_at'] ? 'ok' : ($left <= 3 ? 'wt' : 'info') ?>">
+  <div class="notice-box <?= $p['verified_at'] ? 'ok' : (!$openWave ? ($w['id'] > 0 && $w['buka'] > $today ? 'info' : 'wt') : ($left <= 3 ? 'wt' : 'info')) ?>">
     <?php if ($p['verified_at']): ?>
       <strong>Terdaftar yudisium (<?= e($vw['nama']) ?>):</strong> Seluruh persyaratan dan berkas telah dinyatakan valid.
-    <?php elseif ($w['buka'] > date('Y-m-d')): ?>
-      <strong>Pengingat gelombang:</strong> <?= e($w['nama']) ?> dibuka pada <strong><?= e($w['buka']) ?></strong>.
+    <?php elseif (!$w['id']): ?>
+      <strong>Pengingat gelombang:</strong> Belum ada jadwal gelombang yudisium yang ditetapkan.
+    <?php elseif ($w['buka'] > $today): ?>
+      <strong>Pengingat gelombang:</strong> <?= e($w['nama']) ?> dibuka pada <strong><?= e($w['buka']) ?></strong> s.d. <strong><?= e($w['tutup']) ?></strong>.
+    <?php elseif ($w['tutup'] < $today): ?>
+      <strong>Pengingat gelombang:</strong> <?= e($w['nama']) ?> telah ditutup pada <strong><?= e($w['tutup']) ?></strong>.
     <?php else: ?>
-      <strong>Pengingat gelombang:</strong> <?= e($w['nama']) ?> ditutup pada <strong><?= e($w['tutup']) ?></strong><?= $left >= 0 && $left <= 3 ? " ($left hari lagi)" : '' ?>. Segera selesaikan persyaratan yang masih tertahan.
+      <strong>Pengingat gelombang:</strong> <?= e($w['nama']) ?> ditutup pada <strong><?= e($w['tutup']) ?></strong><?= $left === 0 ? ' (hari ini)' : ($left <= 3 ? " ($left hari lagi)" : '') ?>. Segera selesaikan persyaratan yang masih tertahan.
     <?php endif ?>
   </div>
 

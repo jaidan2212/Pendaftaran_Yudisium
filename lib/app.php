@@ -52,8 +52,17 @@ function setting(string $k, string $d = ''): string { $r = q1('SELECT v FROM pen
 function audit(string $aktor, string $msg): void { ex('INSERT INTO audit(at,aktor,pesan) VALUES(?,?,?)', [now(), $aktor, mb_substr($msg, 0, 400)]); }
 function notify(int $uid, string $msg): void { ex('INSERT INTO notifikasi(user_id,pesan,at) VALUES(?,?,?)', [$uid, mb_substr($msg, 0, 400), now()]); }
 function badge(string $st): string { [$c, $t] = BADGE[$st] ?? BADGE['none']; return "<span class=\"b $c\">$t</span>"; }
+/** Mengembalikan gelombang yang sedang dibuka pada tanggal tertentu (default hari ini), atau null jika tutup. */
+function open_wave(?string $onDate = null): ?array {
+  $d = $onDate ?? date('Y-m-d');
+  return q1('SELECT * FROM gelombang WHERE buka<=? AND tutup>=? ORDER BY tutup LIMIT 1', [$d, $d]);
+}
 function active_wave(): array {
-  return q1('SELECT * FROM gelombang WHERE tutup>=? ORDER BY tutup LIMIT 1', [date('Y-m-d')]) ?? q1('SELECT * FROM gelombang ORDER BY tutup DESC LIMIT 1') ?? ['id' => 0, 'nama' => '-', 'buka' => date('Y-m-d'), 'tutup' => date('Y-m-d'), 'jadwal' => ''];
+  $today = date('Y-m-d');
+  return open_wave($today)
+    ?? q1('SELECT * FROM gelombang WHERE buka>? ORDER BY buka LIMIT 1', [$today])
+    ?? q1('SELECT * FROM gelombang ORDER BY tutup DESC LIMIT 1')
+    ?? ['id' => 0, 'nama' => '-', 'buka' => $today, 'tutup' => $today, 'jadwal' => ''];
 }
 function req_kinds(array $p): array { return array_values(array_filter(array_keys(DOCS), fn($k) => $k !== 'nama' || $p['nama_beda'])); }
 
@@ -309,8 +318,10 @@ function finalize(int $pid): void {
   $a = array_column(q('SELECT status FROM persetujuan WHERE pendaftaran_id=?', [$pid]), 'status');
   foreach (req_kinds($p) as $k) if (($d[$k] ?? '') !== 'ok') return;
   if (count($a) !== 3 || array_values(array_unique($a)) !== ['ok']) return;
-  $w = active_wave();
-  ex('UPDATE pendaftaran SET verified_at=?,gelombang_id=? WHERE id=?', [now(), $w['id'], $pid]);
+  $subDate = $p['submitted_at'] ? substr((string)$p['submitted_at'], 0, 10) : null;
+  $w = open_wave() ?? ($subDate ? open_wave($subDate) : null) ?? active_wave();
+  $gid = $w['id'] > 0 ? $w['id'] : null;
+  ex('UPDATE pendaftaran SET verified_at=?,gelombang_id=? WHERE id=?', [now(), $gid, $pid]);
   notify((int)$p['mhs_id'], "Berkas dinyatakan lengkap. Anda terdaftar sebagai yudisiawan {$w['nama']}. " . ($w['jadwal'] ?: 'Jadwal yudisium akan diinformasikan lewat notifikasi.'));
   audit('Sistem', "{$p['nama']} masuk daftar yudisiawan {$w['nama']}");
 }

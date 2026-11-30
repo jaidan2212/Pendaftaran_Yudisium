@@ -965,6 +965,13 @@ a.btn:active {
   transform: translateY(0);
 }
 
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
 .btn-sm {
   min-height: 44px;
   padding: 7px 14px;
