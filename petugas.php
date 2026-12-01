@@ -25,7 +25,7 @@ head('Portal Petugas & Admin', ['layout' => 'auth', 'role' => 'admin']); ?>
         <h1>Portal Petugas Unit &amp; Admin Akademik</h1>
         
         <p class="login-editorial-lead">
-          Akses khusus petugas Unit TOEFL, Perpustakaan, Unit Bebas Tanggungan, Admin Akademik Fakultas, Bagian Data Wisudawan, dan Admin SISRI.
+          Akses khusus petugas Unit TOEFL, Perpustakaan, Unit Bebas Tanggungan, Admin Akademik Fakultas, dan Bagian Data Wisudawan.
         </p>
       </div>
       <div class="login-editorial-foot">
@@ -79,7 +79,6 @@ head('Portal Petugas & Admin', ['layout' => 'auth', 'role' => 'admin']); ?>
               <button type="button" class="demo-chip" data-demo-user="tanggungan">tanggungan</button>
               <button type="button" class="demo-chip" data-demo-user="admin">admin</button>
               <button type="button" class="demo-chip" data-demo-user="wisuda">wisuda</button>
-              <button type="button" class="demo-chip" data-demo-user="sistem">sistem</button>
             </div>
           </div>
         </details>

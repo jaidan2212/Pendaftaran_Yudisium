@@ -36,6 +36,5 @@ Kata sandi semua akun contoh: `yudisium123`
 - **Unit Bebas Tanggungan:** `tanggungan`
 - **Admin Akademik:** `admin`
 - **Bagian Data Wisudawan:** `wisuda`
-- **Admin SISRI:** `sistem`
 
 > Untuk penggunaan produksi, ubah `SHOW_DEMO` menjadi `false` di `config.php`, pindahkan `STORAGE_DIR` ke luar document root, dan ganti/hapus akun contoh.

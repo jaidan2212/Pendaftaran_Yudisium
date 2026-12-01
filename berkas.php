@@ -7,7 +7,7 @@ if (!$b || !($u['role'] === 'admin' || ($u['role'] === 'mahasiswa' && (int)$b['m
 $path = STORAGE_DIR . '/berkas/' . basename($b['file']);
 if (!is_file($path)) { http_response_code(404); exit('File tidak ada.'); }
 $ext = strtolower(pathinfo($b['file'], PATHINFO_EXTENSION));
-$mime = $ext === 'pdf' ? 'application/pdf' : (in_array($ext, ['jpg', 'jpeg'], true) ? 'image/jpeg' : 'application/octet-stream');
+$mime = $ext === 'pdf' ? 'application/pdf' : ($ext === 'png' ? 'image/png' : (in_array($ext, ['jpg', 'jpeg'], true) ? 'image/jpeg' : 'application/octet-stream'));
 $disp = $mime === 'application/octet-stream' ? 'attachment' : 'inline';
 header('X-Frame-Options: SAMEORIGIN');
 header('Content-Type: ' . $mime);

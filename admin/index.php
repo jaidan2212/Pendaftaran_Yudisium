@@ -1,10 +1,10 @@
 <?php
 require __DIR__ . '/../lib/app.php';
 $u = need('admin');
-$tab = in_array($_GET['tab'] ?? '', ['antrean', 'yudisiawan', 'gelombang'], true) ? $_GET['tab'] : 'antrean';
+$tab = in_array($_GET['tab'] ?? '', ['antrean', 'yudisiawan', 'gelombang', 'audit'], true) ? $_GET['tab'] : 'antrean';
 $qStr = trim((string)($_GET['q'] ?? ''));
 $prodiFilter = trim((string)($_GET['prodi'] ?? ''));
-$stFilter = in_array($_GET['st'] ?? '', ['antrean', 'siap', 'revisi', 'valid'], true) ? $_GET['st'] : '';
+$stFilter = in_array($_GET['st'] ?? '', ['antrean', 'siap', 'menunggu_unit', 'revisi', 'valid'], true) ? $_GET['st'] : '';
 $g = (int)($_GET['g'] ?? 0);
 $pg = max(1, (int)($_GET['pg'] ?? 1));
 
@@ -24,16 +24,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $pid = (int)($_POST['pid'] ?? 0);
     $p = q1('SELECT p.*,us.nama FROM pendaftaran p JOIN users us ON us.id=p.mhs_id WHERE p.id=? AND p.submitted_at IS NOT NULL', [$pid]);
     if (!$p) { http_response_code(404); exit('Tidak ditemukan.'); }
-    if (!$p['verified_at']) {
+    if (!all_units_ok($pid)) {
+      flash('bad', 'Verifikasi berkas belum dapat dilakukan karena ketiga unit (Unit TOEFL, Perpustakaan, dan Unit Bebas Tanggungan) belum semuanya menyetujui.');
+    } elseif (!$p['verified_at']) {
       if ($act === 'ok_all') {
         $req = req_kinds($p);
-        $docs = array_column(q('SELECT jenis,status FROM berkas WHERE pendaftaran_id=?', [$pid]), 'status', 'jenis');
-        $missing = array_values(array_filter($req, fn($k) => !isset($docs[$k])));
-        $rejected = array_values(array_filter($req, fn($k) => ($docs[$k] ?? '') === 'rejected'));
+        $allDocRows = doc_rows_for_pendaftaran($pid);
+        $haveKinds = array_unique(array_column($allDocRows, 'jenis'));
+        $missing = array_values(array_diff($req, $haveKinds));
+        $rejectedRows = array_values(array_filter($allDocRows, fn($row) => isset(DOCS[$row['jenis']]) && $row['status'] === 'rejected'));
         if ($missing) {
           flash('bad', 'Tidak dapat mengesahkan semua berkas karena belum lengkap: ' . implode(', ', array_map(fn($k) => DOCS[$k][0], $missing)) . '.');
-        } elseif ($rejected) {
-          flash('bad', 'Tidak dapat mengesahkan semua berkas karena masih ada berkas ditolak yang belum diunggah ulang: ' . implode(', ', array_map(fn($k) => DOCS[$k][0], $rejected)) . '.');
+        } elseif ($rejectedRows) {
+          flash('bad', 'Tidak dapat mengesahkan semua berkas karena masih ada berkas ditolak yang belum diunggah ulang: ' . implode(', ', array_map('doc_title', $rejectedRows)) . '.');
         } else {
           $changed = ex("UPDATE berkas SET status='ok',catatan='' WHERE pendaftaran_id=? AND status='uploaded'", [$pid]);
           if ($changed > 0) {
@@ -46,8 +49,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
       } else {
         $b = q1('SELECT * FROM berkas WHERE id=? AND pendaftaran_id=?', [(int)($_POST['bid'] ?? 0), $pid]);
-        if ($b) {
-          $label = DOCS[$b['jenis']][0]; $note = mb_substr(trim($_POST['note'] ?? ''), 0, 300);
+        if ($b && isset(DOCS[$b['jenis']])) {
+          $label = doc_title($b); $note = mb_substr(trim($_POST['note'] ?? ''), 0, 300);
           if ($act === 'ok') {
             ex("UPDATE berkas SET status='ok',catatan='' WHERE id=?", [$b['id']]);
             audit($u['nama'], "Mengesahkan $label {$p['nama']}");
@@ -77,12 +80,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   }
 }
 
-$allSubmitted = q("SELECT p.id,p.submitted_at,p.verified_at,us.nama,m.nim,m.prodi,m.email,m.hp,p.nama_beda,
+$allSubmitted = q("SELECT p.id,p.submitted_at,p.verified_at,us.nama,m.nim,m.prodi,
   (SELECT COUNT(*) FROM berkas b WHERE b.pendaftaran_id=p.id AND b.status='uploaded') pend,
   (SELECT COUNT(*) FROM berkas b WHERE b.pendaftaran_id=p.id AND b.status='rejected') rej
   FROM pendaftaran p JOIN users us ON us.id=p.mhs_id JOIN mahasiswa m ON m.user_id=p.mhs_id
   WHERE p.submitted_at IS NOT NULL ORDER BY (p.verified_at IS NOT NULL), p.submitted_at");
-foreach ($allSubmitted as &$r) $r['ap'] = array_column(q('SELECT unit,status FROM persetujuan WHERE pendaftaran_id=?', [$r['id']]), 'status', 'unit'); unset($r);
+foreach ($allSubmitted as &$r) {
+  $r['ap'] = array_column(q('SELECT unit,status FROM persetujuan WHERE pendaftaran_id=?', [$r['id']]), 'status', 'unit');
+  $r['units_ok'] = count(array_filter(array_keys(UNITS), fn($uk) => ($r['ap'][$uk] ?? '') === 'ok')) === count(UNITS);
+}
+unset($r);
 
 $pendingCount = count(array_filter($allSubmitted, fn($r) => !$r['verified_at']));
 $verCount = count(array_filter($allSubmitted, fn($r) => (bool)$r['verified_at']));
@@ -94,8 +101,14 @@ $nav = [
   ['href' => '?tab=antrean', 'label' => 'Verifikasi Berkas', 'active' => $tab === 'antrean', 'count' => $pendingCount ?: null],
   ['href' => '?tab=yudisiawan', 'label' => 'Daftar Yudisiawan', 'active' => $tab === 'yudisiawan', 'count' => $verCount ?: null],
   ['href' => '?tab=gelombang', 'label' => 'Gelombang', 'active' => $tab === 'gelombang'],
+  ['href' => '?tab=audit', 'label' => 'Riwayat Aktivitas', 'active' => $tab === 'audit'],
 ];
-$titles = ['antrean' => 'Verifikasi Berkas Digital', 'yudisiawan' => 'Daftar Yudisiawan', 'gelombang' => 'Pengaturan Gelombang Yudisium'];
+$titles = [
+  'antrean' => 'Verifikasi Berkas Digital',
+  'yudisiawan' => 'Daftar Yudisiawan',
+  'gelombang' => 'Pengaturan Gelombang Yudisium',
+  'audit' => 'Riwayat Aktivitas',
+];
 head($titles[$tab], ['nav' => $nav, 'container' => 'wide']); ?>
 
 <?php if ($tab === 'gelombang'):
@@ -206,6 +219,50 @@ head($titles[$tab], ['nav' => $nav, 'container' => 'wide']); ?>
     <?php endif ?>
   </div>
 
+<?php elseif ($tab === 'audit'):
+  $w = ['1=1']; $p = [];
+  if ($qStr !== '') {
+    $w[] = '(aktor LIKE ? OR pesan LIKE ?)';
+    $lk = '%' . $qStr . '%'; array_push($p, $lk, $lk);
+  }
+  [$logs, $pgInfo] = q_paged('*', 'FROM audit WHERE ' . implode(' AND ', $w), 'ORDER BY id DESC', $p, $pg);
+?>
+  <header class="page-head">
+    <div>
+      <h1>Riwayat Aktivitas</h1>
+      <p class="page-head-sub">Catatan aktivitas sistem terbaru hingga terdahulu.</p>
+    </div>
+    <span class="sec-count"><?= $pgInfo['total'] ?> catatan</span>
+  </header>
+
+  <?php search_bar([
+    'id' => 'a-q-audit',
+    'hidden' => ['tab' => 'audit'],
+    'q' => $qStr,
+    'placeholder' => 'Cari nama aktor atau keterangan aktivitas...',
+    'reset' => '?tab=audit',
+  ]); ?>
+
+  <div class="table-wrap">
+    <?php if ($logs): ?>
+      <div class="table-scroll">
+        <table class="tbl tbl-resp">
+          <thead><tr><th>Waktu</th><th>Aktor</th><th>Aktivitas</th></tr></thead>
+          <tbody>
+            <?php foreach ($logs as $l): ?>
+              <tr>
+                <td data-label="Waktu" class="tnum m" style="white-space:nowrap"><?= dt($l['at']) ?></td>
+                <td data-label="Aktor" class="cell-main" style="white-space:nowrap"><?= e($l['aktor']) ?></td>
+                <td data-label="Aktivitas"><?= e($l['pesan']) ?></td>
+              </tr>
+            <?php endforeach ?>
+          </tbody>
+        </table>
+      </div>
+      <?php render_pager($pgInfo, ['tab' => 'audit', 'q' => $qStr]); ?>
+    <?php else: ?><?php empty_state($qStr !== '' ? 'Aktivitas tidak ditemukan' : 'Belum ada riwayat aktivitas', $qStr !== '' ? 'Coba kata kunci lain.' : 'Catatan aktivitas akan tampil di sini.'); ?><?php endif ?>
+  </div>
+
 <?php else:
   $filtered = array_values(array_filter($allSubmitted, function ($r) use ($qStr, $prodiFilter, $stFilter) {
     if ($prodiFilter !== '' && $r['prodi'] !== $prodiFilter) return false;
@@ -215,11 +272,9 @@ head($titles[$tab], ['nav' => $nav, 'container' => 'wide']); ?>
     }
     if ($stFilter === 'valid' && !$r['verified_at']) return false;
     if ($stFilter === 'antrean' && $r['verified_at']) return false;
+    if ($stFilter === 'menunggu_unit' && ($r['verified_at'] || $r['units_ok'])) return false;
     if ($stFilter === 'revisi' && ($r['verified_at'] || (!$r['rej'] && !in_array('held', $r['ap'], true)))) return false;
-    if ($stFilter === 'siap') {
-      $apOk = count($r['ap']) === 3 && array_values(array_unique($r['ap'])) === ['ok'];
-      if ($r['verified_at'] || !$apOk || $r['rej']) return false;
-    }
+    if ($stFilter === 'siap' && ($r['verified_at'] || !$r['units_ok'] || $r['rej'])) return false;
     return true;
   }));
 
@@ -236,7 +291,7 @@ head($titles[$tab], ['nav' => $nav, 'container' => 'wide']); ?>
   $sel = null;
   foreach ($pagedRows as $cand) if ((int)$cand['id'] === $selId) { $sel = $cand; break; }
   if (!$sel && $pagedRows) { $sel = $pagedRows[0]; $selId = (int)$sel['id']; }
-  $selDocs = $sel ? array_column(q('SELECT * FROM berkas WHERE pendaftaran_id=?', [$selId]), null, 'jenis') : [];
+  $selDocRows = $sel ? doc_rows_for_pendaftaran($selId) : [];
   $selReq = $sel ? req_kinds($sel) : [];
   $keepQs = array_filter(['tab' => 'antrean', 'q' => $qStr, 'prodi' => $prodiFilter, 'st' => $stFilter], fn($v) => $v !== '');
   $pickBase = $keepQs + ($pgInfo['page'] > 1 ? ['pg' => $pgInfo['page']] : []);
@@ -244,7 +299,7 @@ head($titles[$tab], ['nav' => $nav, 'container' => 'wide']); ?>
   <header class="page-head">
     <div>
       <h1>Verifikasi Berkas Digital</h1>
-      <p class="page-head-sub">Dashboard admin untuk memeriksa berkas pendaftar yang persyaratannya sudah disetujui.</p>
+      <p class="page-head-sub">Menampilkan pendaftar yang telah mengirim pendaftaran. Pengesahan berkas baru aktif setelah ketiga unit menyetujui.</p>
     </div>
     <span class="sec-count"><?= count($filtered) ?> pendaftar</span>
   </header>
@@ -261,6 +316,7 @@ head($titles[$tab], ['nav' => $nav, 'container' => 'wide']); ?>
         '' => 'Semua status',
         'antrean' => 'Dalam Antrean',
         'siap' => 'Siap Disahkan (3 Unit OK)',
+        'menunggu_unit' => 'Menunggu 3 Unit',
         'revisi' => 'Perlu Revisi / Tertahan',
         'valid' => 'Sudah Valid',
       ]],
@@ -276,7 +332,10 @@ head($titles[$tab], ['nav' => $nav, 'container' => 'wide']); ?>
             <tbody>
               <?php foreach ($pagedRows as $r):
                 $isSel = (int)$r['id'] === $selId;
-                $rowSt = $r['verified_at'] ? ['ok', 'Valid'] : ($r['rej'] || in_array('held', $r['ap'], true) ? ['held', 'Revisi'] : ['wait', 'Diperiksa']);
+                if ($r['verified_at']) $rowSt = ['ok', 'Valid'];
+                elseif (!$r['units_ok']) $rowSt = in_array('held', $r['ap'], true) ? ['held', 'Tertahan Unit'] : ['wait', 'Menunggu Unit'];
+                elseif ($r['rej']) $rowSt = ['held', 'Revisi'];
+                else $rowSt = ['info', 'Siap Verifikasi'];
                 $pickHref = '?' . http_build_query($pickBase + ['id' => $r['id']]);
               ?>
                 <tr class="<?= $isSel ? 'is-selected' : '' ?>">
@@ -318,19 +377,24 @@ head($titles[$tab], ['nav' => $nav, 'container' => 'wide']); ?>
           <div class="notice-box ok mb-3">
             <strong>Dinyatakan Lengkap (<?= dt($sel['verified_at']) ?>):</strong> Terdaftar sebagai yudisiawan.
           </div>
+        <?php elseif (!$sel['units_ok']): ?>
+          <div class="notice-box wt mb-3">
+            <strong>Menunggu Persetujuan 3 Unit:</strong> Data dan berkas pendaftar sudah dapat dilihat, namun pengesahan dan penolakan terkunci sampai ketiga unit menyetujui.
+          </div>
         <?php endif ?>
 
         <div>
-          <?php $uploadedDocs = []; foreach ($selReq as $k):
-            $x = $selDocs[$k] ?? null;
-            if (!$x) continue;
-            $uploadedDocs[] = [$k, $x];
+          <?php $uploadedDocs = []; foreach ($selDocRows as $x):
+            $k = $x['jenis'];
+            if (!isset(DOCS[$k])) continue;
+            $uploadedDocs[] = $x;
             $isPdf = str_ends_with($x['file'], '.pdf');
+            $docLabel = doc_title($x);
           ?>
             <div class="detail-doc-row">
               <div class="detail-doc-top">
                 <div>
-                  <div class="cell-main"><?= e(DOCS[$k][0]) ?></div>
+                  <div class="cell-main"><?= e(DOCS[$k][0]) ?><?php if ($x['keterangan'] !== ''): ?> <span class="b role" style="margin-left:6px"><?= e($x['keterangan']) ?></span><?php endif ?></div>
                   <div class="cell-sub mono"><?= e($x['asli']) ?></div>
                 </div>
                 <?php if ($x['status'] === 'ok'): ?><span class="b ok">Sesuai</span>
@@ -341,12 +405,12 @@ head($titles[$tab], ['nav' => $nav, 'container' => 'wide']); ?>
               <?php if ($x['catatan']): ?><div class="m bad-text">Catatan: <?= e($x['catatan']) ?></div><?php endif ?>
 
               <div class="row">
-                <button type="button" class="btn btn-outline btn-sm" hidden data-preview-btn data-target="pv-m-<?= $x['id'] ?>" data-src="<?= BASE ?>/berkas.php?id=<?= $x['id'] ?>" data-type="<?= $isPdf ? 'pdf' : 'img' ?>" data-title="<?= e(DOCS[$k][0]) ?>" aria-expanded="false">Pratinjau</button>
+                <button type="button" class="btn btn-outline btn-sm" hidden data-preview-btn data-target="pv-m-<?= $x['id'] ?>" data-src="<?= BASE ?>/berkas.php?id=<?= $x['id'] ?>" data-type="<?= $isPdf ? 'pdf' : 'img' ?>" data-title="<?= e($docLabel) ?>" aria-expanded="false">Pratinjau</button>
                 <a class="btn btn-secondary btn-sm" href="<?= BASE ?>/berkas.php?id=<?= $x['id'] ?>" target="_blank" rel="noopener">Lihat</a>
                 <?php if ($x['status'] !== 'ok' && !$sel['verified_at']): ?>
                   <form method="post" style="margin:0">
                     <?= field() ?><input type="hidden" name="pid" value="<?= $selId ?>"><input type="hidden" name="bid" value="<?= $x['id'] ?>"><input type="hidden" name="back_q" value="<?= e($qStr) ?>"><input type="hidden" name="back_prodi" value="<?= e($prodiFilter) ?>"><input type="hidden" name="back_st" value="<?= e($stFilter) ?>">
-                    <button name="act" value="ok" class="btn btn-approve btn-sm">Sahkan</button>
+                    <button name="act" value="ok" class="btn btn-approve btn-sm" <?= !$sel['units_ok'] ? 'disabled' : '' ?>>Sahkan</button>
                   </form>
                 <?php endif ?>
               </div>
@@ -356,15 +420,16 @@ head($titles[$tab], ['nav' => $nav, 'container' => 'wide']); ?>
         </div>
 
         <?php
-          $selMissing = array_values(array_filter($selReq, fn($k) => !isset($selDocs[$k])));
-          $selRejected = array_values(array_filter($selReq, fn($k) => ($selDocs[$k]['status'] ?? '') === 'rejected'));
-          $selPending = array_values(array_filter($selReq, fn($k) => ($selDocs[$k]['status'] ?? '') === 'uploaded'));
-          $canBulkOk = !$selMissing && !$selRejected && count($selPending) > 0;
+          $haveKinds = array_unique(array_column($uploadedDocs, 'jenis'));
+          $selMissing = array_values(array_diff($selReq, $haveKinds));
+          $selRejected = array_values(array_filter($uploadedDocs, fn($row) => $row['status'] === 'rejected'));
+          $selPending = array_values(array_filter($uploadedDocs, fn($row) => $row['status'] === 'uploaded'));
+          $canBulkOk = $sel['units_ok'] && !$selMissing && !$selRejected && count($selPending) > 0;
         ?>
 
         <?php if ($selMissing && !$sel['verified_at']): ?>
           <div class="notice-box wt mt-3 mb-0">
-            <strong>Berkas belum lengkap:</strong> <?= e(implode(', ', array_map(fn($k) => DOCS[$k][0], $selMissing))) ?> belum diunggah.
+            <strong>Berkas wajib belum lengkap:</strong> <?= e(implode(', ', array_map(fn($k) => DOCS[$k][0], $selMissing))) ?> belum diunggah.
           </div>
         <?php endif ?>
 
@@ -377,7 +442,7 @@ head($titles[$tab], ['nav' => $nav, 'container' => 'wide']); ?>
                 <button name="act" value="ok_all" class="btn btn-approve" <?= !$canBulkOk ? 'disabled' : '' ?> data-confirm="Sahkan seluruh <?= count($selPending) ?> berkas menunggu milik <?= e($sel['nama']) ?>?">Berkas Valid (Sahkan Semua)</button>
               </div>
               <?php if (!$canBulkOk): ?>
-                <p class="m bad-text mt-2">Pengesahan massal dinonaktifkan selama masih ada berkas yang belum lengkap atau berstatus ditolak.</p>
+                <p class="m bad-text mt-2">Pengesahan massal dinonaktifkan selama masih ada unit belum menyetujui, berkas wajib belum lengkap, atau berkas berstatus ditolak.</p>
               <?php endif ?>
             </form>
           <?php endif ?>
@@ -386,15 +451,17 @@ head($titles[$tab], ['nav' => $nav, 'container' => 'wide']); ?>
             <?= field() ?><input type="hidden" name="pid" value="<?= $selId ?>"><input type="hidden" name="back_q" value="<?= e($qStr) ?>"><input type="hidden" name="back_prodi" value="<?= e($prodiFilter) ?>"><input type="hidden" name="back_st" value="<?= e($stFilter) ?>">
             <div class="field mb-3">
               <label class="field-label" for="rev-bid">Berkas yang Ditolak</label>
-              <select id="rev-bid" name="bid">
-                <?php foreach ($uploadedDocs as [$dk, $dx]): ?><option value="<?= $dx['id'] ?>"><?= e(DOCS[$dk][0]) ?></option><?php endforeach ?>
+              <select id="rev-bid" name="bid" <?= !$sel['units_ok'] ? 'disabled' : '' ?>>
+                <?php foreach ($uploadedDocs as $dx): ?>
+                  <option value="<?= $dx['id'] ?>"><?= e(doc_title($dx)) ?><?= $dx['jenis'] === 'pendukung' ? ' — ' . e($dx['asli']) : '' ?></option>
+                <?php endforeach ?>
               </select>
             </div>
             <div class="field mb-3">
               <label class="field-label" for="rev-note">Alasan Penolakan / Catatan Revisi</label>
-              <textarea id="rev-note" name="note" placeholder="Tulis alasan penolakan agar mahasiswa mengunggah ulang..." required></textarea>
+              <textarea id="rev-note" name="note" placeholder="Tulis alasan penolakan agar mahasiswa mengunggah ulang..." <?= !$sel['units_ok'] ? 'disabled' : 'required' ?>></textarea>
             </div>
-            <button name="act" value="tolak" class="btn btn-reject">Tolak &amp; Kirim Notifikasi Revisi</button>
+            <button name="act" value="tolak" class="btn btn-reject" <?= !$sel['units_ok'] ? 'disabled' : '' ?>>Tolak &amp; Kirim Notifikasi Revisi</button>
           </form>
         <?php endif ?>
       </section>

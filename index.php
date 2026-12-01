@@ -25,7 +25,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       flash('bad', 'NIM sudah terdaftar. Silakan masuk.');
     } else {
       ex("INSERT INTO users(username,pw,role,nama,aktif,must_change) VALUES(?,?,'mahasiswa',?,1,0)", [$nim, password_hash($pw, PASSWORD_DEFAULT), $nama]);
-      ex('INSERT INTO mahasiswa(user_id,nim,prodi,email,hp) VALUES(?,?,?,?,?)', [db()->lastInsertId(), $nim, $prodi, '', '']);
+      ex('INSERT INTO mahasiswa(user_id,nim,prodi,email) VALUES(?,?,?,?)', [db()->lastInsertId(), $nim, $prodi, '']);
       audit($nama, "Mendaftar akun mahasiswa ($nim)");
       flash('ok', 'Akun mahasiswa berhasil dibuat. Silakan masuk dengan NIM Anda.');
       redirect(BASE . '/index.php');
@@ -83,7 +83,7 @@ head($mode === 'daftar' ? 'Daftar Akun Mahasiswa' : 'Portal Mahasiswa', ['layout
           </div>
           <div class="field">
             <label class="field-label" for="reg-nama">Nama Lengkap</label>
-            <input id="reg-nama" type="text" name="nama" placeholder="Nama lengkap sesuai SIAKAD" required>
+            <input id="reg-nama" type="text" name="nama" placeholder="Nama lengkap sesuai ijazah SLTA" required>
           </div>
           <div class="field">
             <label class="field-label" for="reg-prodi">Program Studi</label>

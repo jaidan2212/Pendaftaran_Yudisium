@@ -1,7 +1,7 @@
 /* ==========================================================================
    Design System: SISRI Pendaftaran Yudisium FT UTM
    Typography: EB Garamond (Headings H1) + Poppins (Subheads/UI) + Inter (Body)
-   7 Distinct Role Palettes | Full-Viewport Shell | Protruding Active Tab
+   6 Distinct Role Palettes | Full-Viewport Shell | Protruding Active Tab
    ========================================================================== */
 
 :root {
@@ -66,7 +66,7 @@
   color-scheme: light;
 }
 
-/* 7 Distinct Role Color Styles (WCAG AA Contrast Verified) */
+/* 6 Distinct Role Color Styles (WCAG AA Contrast Verified) */
 [data-role="mahasiswa"] {
   --canvas: #E6F3FC;
   --role: #116FB7;
@@ -131,17 +131,6 @@
   --ice: #D7F2E4;
   --ice-soft: #F2FBF6;
   --role-glow: rgba(4, 120, 87, 0.30);
-}
-
-[data-role="sistem"] {
-  --canvas: #ECEFF4;
-  --role: #334155;
-  --role-dark: #1E293B;
-  --role-soft: #E2E8F0;
-  --role-ink: #334155;
-  --ice: #E2E7EE;
-  --ice-soft: #F6F8FB;
-  --role-glow: rgba(51, 65, 85, 0.30);
 }
 
 *,

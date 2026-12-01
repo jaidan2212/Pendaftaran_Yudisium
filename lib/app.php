@@ -17,22 +17,16 @@ $__root = str_replace('\\', '/', (string)realpath(__DIR__ . '/..'));
 $__dr = str_replace('\\', '/', (string)realpath($_SERVER['DOCUMENT_ROOT'] ?? ''));
 define('BASE', ($__dr !== '' && str_starts_with($__root, $__dr)) ? substr($__root, strlen($__dr)) : '');
 
-const DOCS = [  // jenis => [label, ekstensi, petunjuk]
-  'foto' => ['Pas foto warna', ['jpg', 'jpeg'], 'JPG, latar polos'],
-  'ijazah' => ['Ijazah terakhir', ['pdf'], 'Hasil pindai PDF'],
-  'ktp' => ['KTP', ['pdf'], 'Hasil pindai PDF'],
-  'kk' => ['Kartu Keluarga', ['pdf'], 'Hasil pindai PDF'],
-  'ktm' => ['KTM', ['pdf'], 'Hasil pindai PDF'],
-  'slta' => ['Ijazah SLTA', ['pdf'], 'Hasil pindai PDF'],
-  'sidang' => ['Surat mengikuti sidang dan berita acara sidang', ['pdf'], 'Satu file PDF'],
-  'transkrip' => ['Transkrip yudisium bertanda tangan', ['pdf'], 'Minta validasi admin akademik, tanda tangani, lalu pindai'],
-  'ta' => ['Laporan TA', ['pdf'], 'PDF lengkap'],
-  'nama' => ['Surat pembetulan nama dari SLTA', ['pdf'], 'Hanya jika ejaan nama berbeda'],
+const DOCS = [  // jenis => [label, ekstensi, petunjuk, wajib]
+  'slta' => ['Ijazah SLTA', ['pdf'], 'Hasil pindai dokumen asli', true],
+  'foto' => ['Pas foto 3x4', ['jpg', 'jpeg'], 'Foto formal latar polos', true],
+  'ta' => ['Laporan TA (PDF)', ['pdf'], 'Dokumen tugas akhir lengkap', true],
+  'pendukung' => ['Berkas pendukung lain', ['pdf', 'jpg', 'jpeg', 'png'], 'Bisa lebih dari 1 file dengan keterangan (opsional)', false],
 ];
-const MAGIC = ['pdf' => "%PDF", 'jpg' => "\xff\xd8\xff", 'jpeg' => "\xff\xd8\xff"];
+const MAGIC = ['pdf' => "%PDF", 'jpg' => "\xff\xd8\xff", 'jpeg' => "\xff\xd8\xff", 'png' => "\x89PNG\r\n\x1a\n"];
 const UNITS = ['toefl' => 'Unit TOEFL', 'pustaka' => 'Perpustakaan', 'tgg' => 'Unit bebas tanggungan'];
 const ROLES = ['mahasiswa' => 'Mahasiswa', 'toefl' => 'Unit TOEFL', 'perpus' => 'Perpustakaan', 'tanggungan' => 'Unit bebas tanggungan',
-               'admin' => 'Admin akademik', 'wisuda' => 'Data wisudawan', 'sistem' => 'Admin SISRI'];
+               'admin' => 'Admin akademik', 'wisuda' => 'Data wisudawan'];
 const BADGE = ['ok' => ['ok', 'Disetujui'], 'pending' => ['wait', 'Diperiksa'], 'held' => ['held', 'Tertahan'], 'none' => ['none', 'Belum'],
                'uploaded' => ['wait', 'Terunggah'], 'rejected' => ['held', 'Ditolak']];
 
@@ -143,7 +137,33 @@ function active_wave(): array {
     ?? q1('SELECT * FROM gelombang ORDER BY tutup DESC LIMIT 1')
     ?? ['id' => 0, 'nama' => '-', 'buka' => $today, 'tutup' => $today, 'jadwal' => ''];
 }
-function req_kinds(array $p): array { return array_values(array_filter(array_keys(DOCS), fn($k) => $k !== 'nama' || $p['nama_beda'])); }
+function req_kinds(array $p = []): array {
+  return array_values(array_filter(array_keys(DOCS), fn($k) => (bool)(DOCS[$k][3] ?? false)));
+}
+
+/** Mengembalikan daftar baris berkas pendaftar berurutan (berkas wajib terlebih dulu, lalu berkas pendukung). */
+function doc_rows_for_pendaftaran(int $pid): array {
+  $rows = q('SELECT * FROM berkas WHERE pendaftaran_id=? ORDER BY id ASC', [$pid]);
+  $order = array_flip(array_keys(DOCS));
+  usort($rows, fn($a, $b) => (($order[$a['jenis']] ?? 99) <=> ($order[$b['jenis']] ?? 99)) ?: ((int)$a['id'] <=> (int)$b['id']));
+  return $rows;
+}
+
+/** Label tampil berkas beserta keterangan bila ada. */
+function doc_title(array $b): string {
+  $base = DOCS[$b['jenis']][0] ?? (string)$b['jenis'];
+  $ket = trim((string)($b['keterangan'] ?? ''));
+  return $ket !== '' ? "$base ($ket)" : $base;
+}
+
+/** Memastikan ketiga unit (Unit TOEFL, Perpustakaan, Unit Bebas Tanggungan) berstatus disetujui ('ok'). */
+function all_units_ok(int $pid): bool {
+  $ap = array_column(q('SELECT unit,status FROM persetujuan WHERE pendaftaran_id=?', [$pid]), 'status', 'unit');
+  foreach (array_keys(UNITS) as $uk) {
+    if (($ap[$uk] ?? '') !== 'ok') return false;
+  }
+  return true;
+}
 
 /** Validasi berkas unggahan (ekstensi, ukuran, magic bytes, MIME fileinfo, dan struktur JPG/PDF). Mengembalikan [err, ext, size]. */
 function validate_upload(?array $f, array $allowedExts, string $label): array {
@@ -168,7 +188,9 @@ function validate_upload(?array $f, array $allowedExts, string $label): array {
     $fi = finfo_open(FILEINFO_MIME_TYPE);
     $mime = $fi ? (string)finfo_file($fi, $tmp) : '';
     if ($fi) finfo_close($fi);
-    $allowedMimes = $ext === 'pdf' ? ['application/pdf', 'application/x-pdf'] : ['image/jpeg'];
+    $allowedMimes = $ext === 'pdf'
+      ? ['application/pdf', 'application/x-pdf']
+      : ($ext === 'png' ? ['image/png'] : ['image/jpeg']);
     if (!in_array($mime, $allowedMimes, true)) return ["Isi file $label tidak sesuai format $fmt.", '', 0];
   }
 
@@ -179,8 +201,10 @@ function validate_upload(?array $f, array $allowedExts, string $label): array {
     }
   } else {
     $img = @getimagesize($tmp);
-    if (!$img || ($img[2] ?? 0) !== IMAGETYPE_JPEG || ($img[0] ?? 0) <= 0 || ($img[1] ?? 0) <= 0 || $img[0] > 10000 || $img[1] > 10000) {
-      return ["File gambar $label bukan JPEG yang valid.", '', 0];
+    $expectedType = $ext === 'png' ? IMAGETYPE_PNG : IMAGETYPE_JPEG;
+    $typeLabel = $ext === 'png' ? 'PNG' : 'JPEG';
+    if (!$img || ($img[2] ?? 0) !== $expectedType || ($img[0] ?? 0) <= 0 || ($img[1] ?? 0) <= 0 || $img[0] > 10000 || $img[1] > 10000) {
+      return ["File gambar $label bukan $typeLabel yang valid.", '', 0];
     }
   }
   return [null, $ext, $size];
@@ -222,7 +246,7 @@ function attempt_login(string $portal, string $username, string $password): arra
 }
 function me(): ?array {
   static $u = false;
-  if ($u === false) $u = isset($_SESSION['uid']) ? q1('SELECT u.*,m.nim,m.prodi,m.email,m.hp FROM users u LEFT JOIN mahasiswa m ON m.user_id=u.id WHERE u.id=? AND u.aktif=1', [$_SESSION['uid']]) : null;
+  if ($u === false) $u = isset($_SESSION['uid']) ? q1('SELECT u.*,m.nim,m.prodi,m.email FROM users u LEFT JOIN mahasiswa m ON m.user_id=u.id WHERE u.id=? AND u.aktif=1', [$_SESSION['uid']]) : null;
   return $u;
 }
 function home_of(string $role): string { return BASE . '/' . $role . '/'; }
@@ -463,10 +487,14 @@ function foot(): void {
 function finalize(int $pid): void {
   $p = q1('SELECT p.*,u.nama FROM pendaftaran p JOIN users u ON u.id=p.mhs_id WHERE p.id=?', [$pid]);
   if (!$p || !$p['submitted_at'] || $p['verified_at']) return;
-  $d = array_column(q('SELECT jenis,status FROM berkas WHERE pendaftaran_id=?', [$pid]), 'status', 'jenis');
-  $a = array_column(q('SELECT status FROM persetujuan WHERE pendaftaran_id=?', [$pid]), 'status');
-  foreach (req_kinds($p) as $k) if (($d[$k] ?? '') !== 'ok') return;
-  if (count($a) !== 3 || array_values(array_unique($a)) !== ['ok']) return;
+  $allDocs = q('SELECT jenis,status FROM berkas WHERE pendaftaran_id=?', [$pid]);
+  $okKinds = [];
+  foreach ($allDocs as $row) {
+    if (isset(DOCS[$row['jenis']]) && $row['status'] !== 'ok') return;
+    if ($row['status'] === 'ok') $okKinds[$row['jenis']] = true;
+  }
+  foreach (req_kinds($p) as $k) if (empty($okKinds[$k])) return;
+  if (!all_units_ok($pid)) return;
   $subDate = $p['submitted_at'] ? substr((string)$p['submitted_at'], 0, 10) : null;
   $w = open_wave() ?? ($subDate ? open_wave($subDate) : null) ?? active_wave();
   $gid = $w['id'] > 0 ? $w['id'] : null;
